@@ -1,3 +1,77 @@
+<!-- SECOURSES:START -->
+<div align="center">
+
+# AI Video Captioner Pro: Caption Video, Images and Audio on Your PC
+
+**Write captions, subtitles and LoRA training text for whole folders of clips with Qwen3-Omni, TimeChat, AVoCaDO and Whisper, locally on your NVIDIA GPU.**
+
+<a href="https://www.patreon.com/posts/168757767"><img src="https://img.shields.io/badge/Patreon-Get%20the%20files-F96854?style=for-the-badge&amp;logo=patreon&amp;logoColor=white" alt="SECourses Video Captioner Pro: 1-Click Video, Image &amp; Audio Captions"></a>
+<a href="https://furkangozukara.com/apps/secourses-video-captioner-pro-1-click-video-image-audio-captions/"><img src="https://img.shields.io/badge/Guide-furkangozukara.com-0EA5E9?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Guide on furkangozukara.com"></a>
+<a href="https://www.youtube.com/@SECourses"><img src="https://img.shields.io/badge/YouTube-SECourses-C50C0C?style=for-the-badge&amp;logo=youtube&amp;logoColor=white" alt="SECourses video tutorial on YouTube"></a>
+<a href="https://discord.com/servers/software-engineering-courses-secourses-772774097734074388"><img src="https://img.shields.io/badge/Discord-Community-5865F2?style=for-the-badge&amp;logo=discord&amp;logoColor=white" alt="SECourses Discord community"></a>
+
+</div>
+
+> [!IMPORTANT]
+> **Made for SECourses Patreon members.** Get the 1-click installer, the files and every update from this Patreon post: **[SECourses Video Captioner Pro: 1-Click Video, Image & Audio Captions](https://www.patreon.com/posts/168757767)**
+>
+> Not a member, or want to use it in another way? Ask me through [the About page of furkangozukara.com](https://furkangozukara.com/about/).
+
+SECourses Video Captioner Pro watches your video, listens to its sound and writes down what happens. It also describes images, turns speech into subtitles and prepares clips for training a video model such as Wan, LTX or MiniMax H3.
+
+Everything runs in one browser window on your own machine or on a cloud GPU. The Patreon post has the 1-click installers for Windows, RunPod and Massed Compute and a long written guide to every tab.
+
+## What you get
+
+- Five model families for video, image and sound captions, with 21 model files from INT4 to BF16
+- Presets from 6 GB to 80 GB of VRAM, with automatic block swap
+- Whisper subtitles as SRT, VTT, TXT, LRC, TSV or JSON
+- Separate video and audio captions, or both merged in one text file beside each clip
+- Scene detection, trimming and rejection of black, blurry, static or silent clips
+- Caption editor with find and replace, bulk edits and approval
+- Kohya and Musubi TOML export for LoRA training
+- Chat with a video to ask more about it
+
+## 📖 Guides on furkangozukara.com
+
+- [SECourses Video Captioner Pro: 1-Click Video, Image & Audio Captions](https://furkangozukara.com/apps/secourses-video-captioner-pro-1-click-video-image-audio-captions/): SECourses Video Captioner Pro captions video, images and sound, transcribes speech with Whisper and builds training datasets using 21 checkpoint variants.
+- [Image Captioning for LoRA Training: Qwen3-VL vs JoyCaption](https://furkangozukara.com/guides/image-captioning-for-lora-training/): When a trigger word beat captions in our trainings, a CPU-tested free batch captioner, Qwen3-VL vs JoyCaption captions side by side, and Ideogram 4 JSON.
+- [Captioning, Dataset and Image Processing Tools](https://furkangozukara.com/topics/dataset-tools/): Prepare training data and process images: JoyCaption and Qwen VL captioners, caption editor, batch cropping and resizing, similarity sorting, duplicate finder and class image datasets.
+- [AI Text to Speech (TTS), Voice Cloning & Speech to Text Tutorials](https://furkangozukara.com/playlists/tts-tutorials/): Generate natural speech from text and clone a voice from a short sample on your own PC.
+- [LoRA Training & AI Model Fine Tuning 2027: Train Your Own AI](https://furkangozukara.com/courses/lora-training-and-ai-model-fine-tuning-2027-train-your-own-ai/): Fine-tune FLUX, Qwen Image, Wan 2.2, SDXL, Z-Image, LTX, Krea 2: LoRA & DoRA for AI image generation and video.
+
+## 🧩 Related SECourses apps and posts
+
+- **[Musubi Tuner App: 1-Click LoRA & Fine-Tune Training With 435 Presets](https://www.patreon.com/posts/137551634)**: SECourses Musubi Tuner trains LoRAs and full fine-tunes of Qwen Image, Wan 2.2, FLUX 2, Z Image and LTX 2.3 on Windows or cloud GPUs with 435 ready presets. ([guide](https://furkangozukara.com/apps/musubi-tuner-app-1-click-lora-fine-tune-training-with-435-presets/))
+- **[Ultimate Image Captioner Pro: Qwen3 VL & JoyCaption JSON Captioning](https://www.patreon.com/posts/162527725)**: Ultimate Image Captioner Pro writes JSON and text captions with Qwen3 VL 8B Instruct and Joy Caption models for Ideogram 4 JSON prompting and training. ([guide](https://furkangozukara.com/apps/ultimate-image-captioner-pro-qwen3-vl-joycaption-json-captioning/))
+- **[Ultimate Image Processing App: 1-Click Batch Cropping, SAM 3.1 Masking](https://www.patreon.com/posts/120352012)**: Ultimate Image Processing Premium turns raw photo folders into training-ready datasets with nine tools, from SAM 3.1 cropping to duplicate removal. ([guide](https://furkangozukara.com/apps/ultimate-image-processing-app-1-click-batch-cropping-sam-3-1-masking/))
+
+## ❓ Questions and answers
+
+**Where can I get the Video Captioner Pro installer?**
+
+It is attached to the [Video Captioner Pro post on Patreon](https://www.patreon.com/posts/168757767). Run the install file once and then the run file.
+
+**How do I caption videos for LoRA training automatically?**
+
+Choose a dataset clips preset and a folder. The app writes one text file for every clip and can export the dataset settings for Kohya and Musubi Tuner.
+
+**How much VRAM do I need for local video captioning?**
+
+The presets start at 6 GB. Bigger models and BF16 weights need more, and parts of the model can wait in system memory on smaller cards.
+
+**Can it describe sounds as well as pictures?**
+
+Yes. Qwen3-Omni can use the soundtrack, a separate captioner describes sounds, and Whisper writes the spoken words.
+
+## 🔗 SECourses links
+
+[Patreon](https://www.patreon.com/c/SECourses) · [furkangozukara.com](https://furkangozukara.com/) · [YouTube](https://www.youtube.com/@SECourses) · [Discord](https://discord.com/servers/software-engineering-courses-secourses-772774097734074388) · [Stable Diffusion and generative AI hub](https://github.com/FurkanGozukara/Stable-Diffusion) · [About Dr. Furkan Gözükara](https://furkangozukara.com/about/)
+
+---
+
+<!-- SECOURSES:END -->
+
 # SECourses Video Captioner Pro
 
 Local, dataset-focused audiovisual captioning and media preparation for NVIDIA GPUs. SECourses Video Captioner Pro provides one Gradio interface for single files, recursive batches, caption review, trainer-oriented clip preparation, and resumable model management.
