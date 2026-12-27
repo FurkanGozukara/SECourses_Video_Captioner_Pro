@@ -418,7 +418,9 @@ TimeChat requires an audio timeline, so the app supplies a duration-matched sile
 
 ### A caption repeats itself or runs very long
 
-The default settings always pick the most likely next word, and on some short clips the model can then circle around the same sentence until it reaches the token limit. Set **Repetition penalty** to `1.05` under **Caption options > Generation**, or lower **Maximum new tokens** there, and caption the clip again.
+Qwen3-Omni Instruct captions use a **Repetition penalty** of `1.05` by default, because without it the model can circle around the same sentence on some short clips until it reaches the token limit. Transcription, subtitle, lyrics, and OCR prompts keep it at `1.0`, since spoken or printed text may really repeat.
+
+Presets you saved with an older version still contain `1.0`. Set **Repetition penalty** to `1.05` under **Caption options > Generation** and save the preset again. If a caption still repeats itself, raise the value slightly or lower **Maximum new tokens**.
 
 ### Interrupted model download
 

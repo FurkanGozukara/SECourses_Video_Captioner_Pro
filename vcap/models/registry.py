@@ -146,6 +146,7 @@ def _generation_schema(
     sampled: bool = False,
     thinking: bool = False,
     video_audio: bool = True,
+    repetition_penalty: float = 1.0,
 ) -> tuple[ParamSpec, ...]:
     values = [
         _param("temperature", "float", 0.0, 2.0, 0.05, 0.6 if sampled else 0.0,
@@ -154,8 +155,8 @@ def _generation_schema(
                "Nucleus-sampling probability mass.", True),
         _param("top_k", "int", 0, 200, 1, 20 if sampled else 0,
                "Maximum candidate-token count; zero leaves it unrestricted.", True),
-        _param("repetition_penalty", "float", 0.5, 2.0, 0.01, 1.0,
-               "Penalty applied to tokens already generated.", True),
+        _param("repetition_penalty", "float", 0.5, 2.0, 0.01, repetition_penalty,
+               "Penalty for words already used; 1.0 turns it off. 1.05 stops Qwen3-Omni Instruct captions from repeating themselves.", True),
         _param("max_new_tokens", "int", 1, max_tokens, 1, default_max_tokens,
                "Maximum number of assistant tokens to generate."),
         _param("do_sample", "bool", None, None, None, sampled,
@@ -250,6 +251,9 @@ def _gguf_variants(
     )
 
 
+# Greedy decoding can circle around one sentence until the token limit on short clips.
+QWEN3_INSTRUCT_REPETITION_PENALTY = 1.05
+
 _QWEN3_ALL = frozenset({"video", "video_audio", "image", "audio", "text"})
 
 # Qwen2.5-Omni-7B thinker: 28 layers x 4 KV heads x 128 head_dim x 4 bytes (K+V, bf16).
@@ -307,7 +311,8 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         _QWEN3_ALL,
         _QWEN3_INSTRUCT_LIMITS,
         _generation_schema(max_tokens=8_192, default_max_tokens=4_096, fps=2.0, max_frames=768,
-                           max_pixels=256 * 32 * 32, video_audio=True),
+                           max_pixels=256 * 32 * 32, video_audio=True,
+                           repetition_penalty=QWEN3_INSTRUCT_REPETITION_PENALTY),
         "qwen3_video_dense",
     ),
     "qwen3_omni_thinking": ModelSpec(

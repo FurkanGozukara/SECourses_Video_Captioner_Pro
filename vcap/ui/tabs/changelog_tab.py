@@ -31,6 +31,7 @@ CHANGELOG_ENTRIES: list[tuple[str, str, str]] = [
 ### Fixed
 
 - **Videos with sound failed on new installations** with `The total number of <|audio_pad|> tokens in the prompts should be the same as the number of audio inputs passed`. Current Transformers releases changed how the sound of a video is handed over; Qwen3-Omni, TimeChat, and AVoCaDO work again, and older releases still work too.
+- **Qwen3-Omni Instruct captions that repeated themselves until the token limit** on some short clips. Repetition penalty is now 1.05 by default for descriptive prompts; transcription, subtitle, lyrics, and OCR prompts keep 1.0. Presets you saved earlier keep their stored value: set it to 1.05 and save them again.
 
 ### Interface
 

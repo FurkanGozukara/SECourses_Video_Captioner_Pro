@@ -76,7 +76,7 @@
     "temperature": 0.0,
     "top_p": 1.0,
     "top_k": 1,
-    "repetition_penalty": 1.0,
+    "repetition_penalty": 1.05,
     "no_repeat_ngram_size": 0,
     "max_new_tokens": 8192,
     "context_tokens": 32768,
