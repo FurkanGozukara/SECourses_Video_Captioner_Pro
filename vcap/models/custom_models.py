@@ -14,14 +14,21 @@ from pathlib import Path
 from typing import Any
 
 from .overrides import (
-    _GGUF_SHARD_RE,
+    _check_family_compatibility,
     _gguf_files,
+    _gguf_groups,
     _is_ctranslate2_folder,
-    _is_mmproj,
     classify_model_path,
     format_bytes,
 )
-from .vlm_files import IncompleteCheckpoint, describe_tail, group_weight_files, load_json
+from .vlm_files import (
+    IncompleteCheckpoint,
+    describe_tail,
+    group_weight_files,
+    load_json,
+    looks_like_vlm_config,
+    weight_files,
+)
 
 CUSTOM_FOLDER = "custom"
 DEFAULT_BASE_VARIANT = "qwen3_omni_instruct_int4"
@@ -40,6 +47,7 @@ class CustomModel:
     detail: str
     size_bytes: int = 0
     kind: str = ""
+    needs_tail: bool = False
 
     @property
     def ready(self) -> bool:
@@ -47,6 +55,8 @@ class CustomModel:
 
     @property
     def label(self) -> str:
+        if self.needs_tail:
+            return f"⚠ Needs generation tail · {self.title}"
         return f"{self.title} — {self.detail}" if self.ready else f"⚠ {self.title} — incomplete"
 
 
@@ -80,7 +90,7 @@ def _registered_folders() -> set[str]:
 
 
 def scan_roots(extra: Any = "") -> list[tuple[Path, bool]]:
-    """Return ``(folder, scan loose files)`` pairs in display order."""
+    """Return ``(path, recurse)`` pairs in display order."""
 
     root = custom_root()
     roots: list[tuple[Path, bool]] = [(root, True)]
@@ -107,22 +117,25 @@ def _candidates(folder: Path) -> list[Path]:
 
     if _is_ctranslate2_folder(folder):
         return []
-    found: list[Path] = []
-    for item in _gguf_files(folder):
-        shard = _GGUF_SHARD_RE.match(item.name)
-        if not _is_mmproj(item) and (shard is None or int(shard.group("index")) == 1):
-            found.append(item)
+    found = [group[0] for group in _gguf_groups(_gguf_files(folder))]
     groups = group_weight_files(folder)
-    if not groups:
-        return found
-    if load_json(folder / "config.json"):
-        return [*found, folder]
-    for group in groups:
-        found.append(group[0])
-    return found
+    # A config belongs to one checkpoint. In a library each entry must
+    # identify its own weights, even next to an unrelated config.json.
+    if not found and len(groups) == 1 and (folder / "config.json").is_file():
+        if (folder / "model.safetensors.index.json").is_file():
+            # An unrelated incomplete index must not hide the only loose file.
+            try:
+                return [folder] if weight_files(folder, selected=groups[0][0]) else [groups[0][0]]
+            except IncompleteCheckpoint:
+                return [folder]
+        if (folder / "model.safetensors").is_file() or looks_like_vlm_config(load_json(folder / "config.json")):
+            return [folder]
+    return [*found, *(group[0] for group in groups)]
 
 
 def _walk(root: Path, recurse: bool) -> list[Path]:
+    if root.is_file():
+        return [root]
     if not root.is_dir():
         return []
     result: list[Path] = []
@@ -161,7 +174,7 @@ def _describe(path: Path) -> CustomModel | None:
     try:
         override = classify_model_path(str(path))
     except IncompleteCheckpoint as exc:
-        return CustomModel(path, title, "incomplete", str(exc))
+        return CustomModel(path, title, "incomplete", str(exc), needs_tail=exc.needs_tail)
     except ValueError:
         return None
     if override is None or override.kind == "ctranslate2":
@@ -187,25 +200,36 @@ def _describe(path: Path) -> CustomModel | None:
     return CustomModel(path, title, "ready", " · ".join([*parts, format_bytes(size)]), size, override.kind)
 
 
-def scan_custom_models(extra: Any = "") -> list[CustomModel]:
-    """Return every usable or incomplete model below the scanned folders."""
-
+def _scan(roots: list[tuple[Path, bool]]) -> list[CustomModel]:
     seen: set[str] = set()
     models: list[CustomModel] = []
-    for root, recurse in scan_roots(extra):
+    for root, recurse in roots:
         for path in _walk(root, recurse):
-            key = os.path.normcase(str(path.resolve(strict=False)))
-            if key in seen:
-                continue
-            seen.add(key)
             try:
+                key = os.path.normcase(str(path.resolve(strict=False)))
+                if key in seen:
+                    continue
+                seen.add(key)
                 entry = _describe(path)
-            except OSError:
+            except (OSError, RuntimeError):
                 continue
             if entry is not None:
                 models.append(entry)
     models.sort(key=lambda item: (not item.ready, item.title.casefold()))
     return models
+
+
+def scan_model_path(raw: Any) -> list[CustomModel]:
+    """List just the chosen model or the models inside one selected library."""
+
+    text = str(raw or "").strip().strip("\"'")
+    return _scan([(Path(text).expanduser(), True)]) if text else []
+
+
+def scan_custom_models(extra: Any = "") -> list[CustomModel]:
+    """Return every usable or incomplete model in the default and extra locations."""
+
+    return _scan(scan_roots(extra))
 
 
 def base_variant_for(path: Any, current: str) -> str:
@@ -214,25 +238,21 @@ def base_variant_for(path: Any, current: str) -> str:
     The current variant is kept whenever it already works with the model.
     """
 
-    from .overrides import resolve_main_override
-
-    text = str(path or "").strip()
-    if not text:
-        return current
     try:
-        resolve_main_override(current, text)
+        override = classify_model_path(path)
+    except (OSError, ValueError):
         return current
-    except (KeyError, ValueError):
-        pass
+    if override is None:
+        return current
     from .registry import MODEL_SPECS
 
     known = [variant.key for spec in MODEL_SPECS.values() for variant in spec.variants]
     preferred = [DEFAULT_BASE_VARIANT, "timechat_int4", "avocado_int4"]
-    for key in [*preferred, *known]:
+    for key in dict.fromkeys([current, *preferred, *known]):
         if key not in known:
             continue
         try:
-            resolve_main_override(key, text)
+            _check_family_compatibility(override, key, "main")
             return key
         except (KeyError, ValueError):
             continue
@@ -245,6 +265,7 @@ __all__ = [
     "custom_root",
     "ensure_custom_root",
     "scan_custom_models",
+    "scan_model_path",
     "scan_roots",
     "tail_folders",
 ]

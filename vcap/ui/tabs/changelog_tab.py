@@ -14,6 +14,29 @@ if TYPE_CHECKING:
 
 CHANGELOG_ENTRIES: list[tuple[str, str, str]] = [
     (
+        "v2.2",
+        "2026-12-28",
+        """
+### Choose a model where it already lives
+
+For the files you want to caption, open **File path** to choose one file or **Folder batch** to choose a whole folder. These pickers also work in Transcribe.
+
+Open **Caption → Caption options → Model**. You can leave large files in your ComfyUI folder.
+
+- **Choose file** uses the exact `.safetensors` or `.gguf` file you pick, even beside other models and a separate `config.json`.
+- **Choose folder** remembers the folder. One model is selected automatically. For a collection, select a model under **Your own model**.
+- **Use built-in model** returns to the model shown under **Model variant**.
+
+### What to check before starting
+
+For a Qwen3-VL 32B H3 encoder, click **Download generation tail (7.6 GB)**. The app checks the download, saves it in `models/custom` and rechecks your selection. The encoder stays where it is. If you already have the tail, place it beside the encoder or in `models/custom` and press **Scan again**.
+
+For GGUF, put the matching mmproj beside the model or choose it under **Model paths and audio settings**.
+
+The picker browses the computer running the app. For a shared session, paste a server path under **Model paths and audio settings** and press **Enter**. Only enable `--allow-model-browser` when everyone with access can be trusted to browse that machine.
+""".strip(),
+    ),
+    (
         "v2.1",
         "2026-12-27",
         """

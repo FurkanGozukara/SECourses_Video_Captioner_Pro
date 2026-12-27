@@ -225,10 +225,13 @@ def test_model_change_returns_immediately_and_one_run_is_submitted(
 
     settings = ctx.settings_registry.defaults()
     settings["model_key"] = selected
+    clip = tmp_path / "clip.mp4"
+    clip.touch()
+    settings["input_files"] = [str(clip)]
     values = ctx.settings_registry.dict_to_values(settings)
     run_caption = ctx.states["caption_run_handler"]
     try:
-        updates = list(run_caption(*values, [], "upload", "unknown"))
+        updates = list(run_caption(*values, [], "upload", "video", {}))
     finally:
         allow_release.set()
 

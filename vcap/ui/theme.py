@@ -106,6 +106,11 @@ _BASE_CSS = r"""
 .row.vc-preset-bar > button.vc-btn { align-self: flex-end !important; margin-bottom: 12px; }
 .vc-help { color: var(--body-text-color-subdued); font-size: var(--text-sm); }
 .vc-status { min-height: var(--size-6); }
+#vc_custom_model { padding: var(--size-3); border: 1px solid var(--border-color-primary); border-radius: var(--block-radius); }
+#vc_custom_model .vc-status, #vc_custom_model code { overflow-wrap: anywhere; white-space: normal; }
+#vc_custom_model { gap: var(--size-2); }
+#vc_custom_model .vc-status p { margin: 0; }
+#vc_model_override textarea { font-size: var(--text-sm); }
 .vc-mono textarea { font-family: var(--font-mono) !important; font-size: var(--text-sm) !important; line-height: 1.5 !important; }
 .vc-confirm-bar {
   padding: var(--size-2) var(--size-3);
@@ -131,6 +136,7 @@ _BASE_CSS = r"""
   padding: var(--size-1);
 }
 #vc_caption_settings > * { flex-shrink: 0; }
+#vc_caption_settings:has(#vc_download_h3_tail:not(.hide)) { max-height: clamp(360px, 62vh, 580px); }
 
 /* ------------------------------------------------- app-rendered widgets -- */
 .vc-input-list {

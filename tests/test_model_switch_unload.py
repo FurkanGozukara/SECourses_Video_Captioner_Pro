@@ -681,7 +681,8 @@ def test_pipeline_client_release_model_through_the_worker_protocol(
         assert released["skipped"] is False
         assert released["report"]["released"] is True
         assert client.ping(timeout_s=5.0)["loaded_variant"] is None
-        assert client._worker is worker and worker.is_alive(), "the worker stays for the next model"
+        # A full release now stops the worker to reclaim native CUDA allocations.
+        assert client._worker is None and not worker.is_alive()
 
         empty = client.release_model()
         assert empty["ev"] == "unloaded" and empty["released"] is None

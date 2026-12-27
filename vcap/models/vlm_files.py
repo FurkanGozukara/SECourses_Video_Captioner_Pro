@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import re
 import struct
 from dataclasses import dataclass, field
@@ -237,12 +238,19 @@ def supported_model_types() -> frozenset[str]:
     return frozenset({"qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "gemma3", "llava", "mistral3", "internvl"})
 
 
-def weight_files(folder: Path) -> tuple[Path, ...]:
-    """Return the safetensors files that make up the model stored in ``folder``."""
+def weight_files(folder: Path, *, selected: Path | None = None) -> tuple[Path, ...]:
+    """Find a folder checkpoint, optionally only if it owns the selected file.
+
+    A shared weights directory may also contain an unrelated Transformers
+    checkpoint. Its index (including missing shards) must never affect an
+    explicit choice outside that checkpoint.
+    """
 
     index = load_json(folder / "model.safetensors.index.json").get("weight_map")
     if isinstance(index, dict) and index:
         names = sorted({str(value) for value in index.values()})
+        if selected is not None and all(folder / name != selected for name in names):
+            return ()
         missing = [name for name in names if not (folder / name).is_file()]
         if missing:
             raise IncompleteCheckpoint(
@@ -252,14 +260,17 @@ def weight_files(folder: Path) -> tuple[Path, ...]:
         return tuple(folder / name for name in names)
     single = folder / "model.safetensors"
     if single.is_file():
-        return (single,)
+        return (single,) if selected is None or selected == single else ()
     groups = group_weight_files(folder)
-    models = [group for group in groups if not _is_tail_name(group[0])]
+    if selected is not None:
+        # No explicit association with the config. Never open unrelated
+        # headers to decide whether to honor a file selection in a library.
+        return groups[0] if len(groups) == 1 and selected in groups[0] else ()
+    models = [group for group in groups if len(groups) == 1 or describe_tail(group[0]) is None]
     if len(models) == 1:
         return models[0]
     if len(models) > 1:
-        names = ", ".join(group[0].name for group in models[:5])
-        raise ValueError(f"Several models are stored in {folder}: {names}. Pick one of the files instead of the folder.")
+        raise ValueError(f"Found {len(models)} models in {folder.name}. Choose one model from the list or select its file.")
     return ()
 
 
@@ -277,20 +288,20 @@ def group_weight_files(folder: Path) -> list[tuple[Path, ...]]:
     for item in files:
         match = _SHARD_RE.match(item.name)
         key = f"{match.group('stem')}|{match.group('total')}" if match else item.name
-        groups.setdefault(key.casefold(), []).append(item)
+        groups.setdefault(os.path.normcase(key), []).append(item)
     return [tuple(value) for value in groups.values()]
 
 
 def _check_shards(files: tuple[Path, ...]) -> None:
     match = _SHARD_RE.match(files[0].name)
-    if match is not None and len(files) != int(match.group("total")):
-        raise IncompleteCheckpoint(
-            f"Only {len(files)} of {int(match.group('total'))} parts of {match.group('stem')} are present."
-        )
-
-
-def _is_tail_name(path: Path) -> bool:
-    return "generation_tail" in path.name.casefold()
+    if match is None:
+        return
+    total = int(match.group("total"))
+    if len(files) != total or any(
+        not (part := _SHARD_RE.match(path.name)) or int(part.group("index")) != index
+        for index, path in enumerate(files, 1)
+    ):
+        raise IncompleteCheckpoint(f"Keep all {total} parts of {match.group('stem')} together in this folder.")
 
 
 def _source_precision(headers: Iterable[WeightHeader]) -> str:
@@ -427,7 +438,7 @@ def describe_tail(path: Path) -> tuple[int, int, int] | None:
     indexes = [item[0] for item in map(text_layer, header.tensors) if item is not None]
     norm = next((info for name, info in header.tensors.items() if _NORM_RE.match(name)), None)
     has_head = any(name.endswith("lm_head.weight") for name in header.tensors)
-    if not indexes or min(indexes) == 0 or norm is None or not has_head:
+    if not indexes or min(indexes) == 0 or norm is None or not norm.shape or not has_head or _SHARD_RE.match(path.name):
         return None
     if set(indexes) != set(range(min(indexes), max(indexes) + 1)):
         return None
@@ -452,6 +463,8 @@ def find_tail(folders: Iterable[Path], first_layer: int, hidden: int, precision:
             seen.add(item)
             described = describe_tail(item)
             if described is None or described[0] != first_layer or described[2] != hidden:
+                continue
+            if (first_layer, hidden) == (50, 5120) and described[1] != 64:
                 continue
             name = item.name.casefold()
             kind = "int8" if "int8" in name else "nvfp4" if "nvfp4" in name else "bf16"
@@ -483,7 +496,10 @@ def _bare_bundle(
     if not any(_VISUAL_RE.match(item) or _NON_TEXT.search(item) for item in tensors):
         raise ValueError(f"{name} is a text-only model without a vision encoder, so it cannot look at images or video.")
     layer_count = max(indexes) + 1
-    inferred = _infer_qwen_config(tensors, layer_count)
+    try:
+        inferred = _infer_qwen_config(tensors, layer_count)
+    except (IndexError, KeyError, ZeroDivisionError) as exc:
+        raise ValueError(f"{name} has incomplete vision or language weights. Choose a complete model.") from exc
     if inferred is None:
         raise ValueError(
             f"{name} has no config.json beside it and is not a Qwen2.5-VL or Qwen3-VL model. Put it in its own folder "
@@ -502,16 +518,16 @@ def _bare_bundle(
             wanted = find_tail([files[0].parent, *tail_folders], layer_count, hidden, precision)
         if wanted is None:
             is_h3 = layer_count == 50 and hidden == 5120
-            subject = "the MiniMax H3 text encoder" if is_h3 else "an encoder-only file"
-            hint = (
-                f" Put {H3_TAIL_FILE} (7.6 GB, Hugging Face: {H3_TAIL_REPO}) into the same folder and scan again."
-                if is_h3
-                else " Use the complete model instead."
-            )
+            if is_h3:
+                raise IncompleteCheckpoint(
+                    "H3 encoder found. It needs a 7.6 GB generation tail to write captions. "
+                    "Keep your encoder where it is. In Caption → Model, select Download generation tail. "
+                    f"Or save {H3_TAIL_FILE} from {H3_TAIL_REPO} beside the encoder or in models/custom and scan again.",
+                    needs_tail=True,
+                )
             raise IncompleteCheckpoint(
-                f"{name} is {subject}: it stops after layer {layer_count - 1} and has no output layer, so it cannot "
-                f"write text by itself.{hint}",
-                needs_tail=is_h3,
+                f"{name} is an encoder-only file. It stops after layer {layer_count - 1} and has no output "
+                "layer, so it cannot write text by itself. Use the complete model instead."
             )
         described = describe_tail(wanted)
         if described is None:
@@ -554,7 +570,7 @@ def looks_like_vlm_config(config: Mapping[str, Any]) -> bool:
     return any(key in config for key in ("vision_config", "visual", "vision_tower", "mm_vision_tower"))
 
 
-def _folder_bundle(folder: Path, config: dict[str, Any]) -> VlmBundle:
+def _folder_bundle(folder: Path, config: dict[str, Any], files: tuple[Path, ...]) -> VlmBundle:
     model_type = str(config.get("model_type") or "")
     if model_type not in supported_model_types():
         remote = " It ships its own Python code, which this app does not run." if config.get("auto_map") else ""
@@ -562,9 +578,7 @@ def _folder_bundle(folder: Path, config: dict[str, Any]) -> VlmBundle:
             f"{folder.name} is a '{model_type or 'unknown'}' model, which the installed Transformers cannot load as a "
             f"vision-language model.{remote} A GGUF version with its mmproj file can run through llama.cpp."
         )
-    files = weight_files(folder)
-    if not files:
-        raise IncompleteCheckpoint(f"{folder.name} has a config.json but no safetensors weights.")
+    _check_shards(files)
     quantization = config.get("quantization_config")
     method = ""
     if isinstance(quantization, Mapping):
@@ -635,20 +649,28 @@ def inspect_vlm(
     explicit_tail = Path(tail) if tail else None
     if explicit_tail is not None and not explicit_tail.is_file():
         raise ValueError(f"The generation tail file does not exist: {explicit_tail}")
-    if target.is_dir():
-        config = load_json(target / "config.json")
-        if config:
-            return _folder_bundle(target, config)
-        files = weight_files(target)
+    folder = target if target.is_dir() else target.parent
+    config = load_json(folder / "config.json")
+    if target == folder:
+        files = weight_files(folder)
         if not files:
-            raise ValueError(f"No safetensors weights were found in {target}.")
-        return _bare_bundle(target, files, explicit_tail, tail_folders)
-    match = _SHARD_RE.match(target.name)
-    group = next((item for item in group_weight_files(target.parent) if target in item), (target,)) if match else (target,)
-    config = load_json(target.parent / "config.json")
-    if config and target in (weight_files(target.parent) or ()):
-        return _folder_bundle(target.parent, config)
-    return _bare_bundle(target, group, explicit_tail, tail_folders)
+            raise IncompleteCheckpoint(f"No safetensors weights were found in {folder}.")
+    else:
+        files = weight_files(folder, selected=target) if looks_like_vlm_config(config) else ()
+        if not files:
+            group = (target,)
+            if _SHARD_RE.match(target.name):
+                group = next((item for item in group_weight_files(folder) if target in item), group)
+            return _bare_bundle(target, group, explicit_tail, tail_folders)
+    if config:
+        # A cut Qwen encoder still needs its generation tail, even if someone
+        # placed the full model's config alongside it in a shared library.
+        if len(files) == 1 and config.get("model_type") == "qwen3_vl":
+            tensors = read_header(files[0]).tensors
+            if any(_VISUAL_RE.match(key) for key in tensors) and not any(_NORM_RE.match(key) for key in tensors):
+                return _bare_bundle(files[0], files, explicit_tail, tail_folders)
+        return _folder_bundle(folder, config, files)
+    return _bare_bundle(target, files, explicit_tail, tail_folders)
 
 
 # --------------------------------------------------------------------------- planning

@@ -333,7 +333,8 @@ def test_picker_choices_keep_a_path_outside_the_scanned_folders(tiny, tmp_path: 
     monkeypatch.setattr(registry, "MODELS_DIR", tmp_path / "models")
     choices, summary = custom_model_choices("", str(folder))
     assert choices[0][1] == "" and choices[-1][1] == str(folder)
-    assert "No models of your own found yet" in summary
+    assert "Selected path" in summary and folder.name in summary
+    assert "No models" not in summary
     assert custom_model_hears_audio("") and not custom_model_hears_audio(str(folder))
 
 

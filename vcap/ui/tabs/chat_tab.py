@@ -833,6 +833,7 @@ def build(ctx: "UiContext") -> ChatTabHandles:
             chat_override_note_update,
             inputs=[caption_model, *override_inputs],
             outputs=[model_note],
+            trigger_mode="multiple",
             queue=False,
             show_progress="hidden",
             api_visibility="private",

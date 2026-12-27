@@ -158,7 +158,9 @@ def _clean_path(raw: Any) -> Path | None:
         text = text[1:-1].strip()
     if not text:
         return None
-    return Path(text).expanduser().resolve(strict=False)
+    # Keep snapshot symlink names. Resolving an HF snapshot file to its
+    # extensionless cache blob loses both the file type and its companions.
+    return Path(text).expanduser().absolute()
 
 
 def _file_size(path: Path) -> int:
@@ -191,24 +193,35 @@ def _common_prefix_length(left: str, right: str) -> int:
     return count
 
 
-def _pick_gguf_model(candidates: list[Path], folder: Path) -> Path:
-    if len(candidates) == 1:
-        return candidates[0]
-    shards: dict[str, list[tuple[int, Path]]] = {}
-    for candidate in candidates:
-        match = _GGUF_SHARD_RE.match(candidate.name)
-        if match is None:
-            shards = {}
-            break
-        shards.setdefault(match.group("stem").casefold(), []).append((int(match.group("index")), candidate))
-    if len(shards) == 1:
-        first = min(next(iter(shards.values())), key=lambda item: item[0])
-        return first[1]
-    names = ", ".join(item.name for item in candidates[:6])
-    raise ValueError(
-        f"Several GGUF model files were found in {folder}: {names}. "
-        "Point the override at the exact .gguf file to use."
-    )
+def _gguf_groups(files: list[Path]) -> list[list[Path]]:
+    """Keep the split parts of a GGUF together, even if the first one is missing."""
+
+    groups: dict[tuple[str, str], list[Path]] = {}
+    for path in files:
+        if _is_mmproj(path):
+            continue
+        shard = _GGUF_SHARD_RE.match(path.name)
+        key = (shard.group("stem"), shard.group("total")) if shard else (path.name, "")
+        groups.setdefault(key, []).append(path)
+    return list(groups.values())
+
+
+def _gguf_override(path: Path, mmproj_raw: Any) -> ModelOverride:
+    parts = [path]
+    shard = _GGUF_SHARD_RE.match(path.name)
+    if shard:
+        parts = next((group for group in _gguf_groups(_gguf_files(path.parent)) if path in group), [])
+        total = int(shard.group("total"))
+        if not parts or len(parts) != total or any(
+            int(_GGUF_SHARD_RE.match(part.name).group("index")) != index
+            for index, part in enumerate(parts, 1)
+        ):
+            raise vlm_files.IncompleteCheckpoint(
+                f"Keep all {total} parts of {shard.group('stem')} together in this folder."
+            )
+    notes: list[str] = []
+    mmproj = _resolve_mmproj(parts[0], mmproj_raw, notes)
+    return ModelOverride("gguf", parts[0], mmproj, sum(map(_file_size, parts)), "", tuple(notes))
 
 
 def _resolve_mmproj(model: Path, mmproj_raw: Any, notes: list[str]) -> Path | None:
@@ -254,26 +267,21 @@ def _transformers_model_type(folder: Path) -> str:
     return str(value or "")
 
 
-def _safetensors_bytes(folder: Path) -> int:
-    try:
-        return sum(
-            _file_size(item)
-            for item in folder.iterdir()
-            if item.is_file() and item.suffix.casefold() == ".safetensors"
-        )
-    except OSError:
-        return 0
-
-
-def _has_transformers_weights(folder: Path) -> bool:
-    if not (folder / "config.json").is_file():
-        return False
-    if (folder / "model.safetensors").is_file() or (folder / "model.safetensors.index.json").is_file():
-        return True
-    try:
-        return any(item.is_file() and item.suffix.casefold() == ".safetensors" for item in folder.iterdir())
-    except OSError:
-        return False
+def _omni_override(folder: Path, selected: Path | None = None) -> ModelOverride | None:
+    # The native Omni loader opens the canonical checkpoint in a folder.
+    # Never redirect an unrelated file to those weights.
+    if not (folder / "config.json").is_file() or not (
+        (folder / "model.safetensors").is_file() or (folder / "model.safetensors.index.json").is_file()
+    ):
+        return None
+    model_type = _transformers_model_type(folder)
+    if model_type and model_type not in _OMNI_MODEL_TYPES:
+        return None
+    files = vlm_files.weight_files(folder, selected=selected)
+    if not files:
+        return None
+    vlm_files._check_shards(files)
+    return ModelOverride("transformers", folder, None, sum(map(_file_size, files)), model_type)
 
 
 def _is_ctranslate2_folder(folder: Path) -> bool:
@@ -289,13 +297,6 @@ def _vlm_override(path: Path) -> ModelOverride:
     )
 
 
-def _is_omni_folder(folder: Path) -> bool:
-    """True for the app's own families; an undeclared type is left to the loader's check."""
-
-    model_type = _transformers_model_type(folder)
-    return not model_type or model_type in _OMNI_MODEL_TYPES
-
-
 def classify_model_path(raw: Any, mmproj_raw: Any = "") -> ModelOverride | None:
     """Inspect an override path and describe how it can be loaded.
 
@@ -303,12 +304,17 @@ def classify_model_path(raw: Any, mmproj_raw: Any = "") -> ModelOverride | None:
     user-facing message for a missing or unrecognized path.
     """
 
-    path = _clean_path(raw)
+    try:
+        return _classify_model_path(_clean_path(raw), mmproj_raw)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Cannot read the selected model. Check the path and access permissions. {exc}") from exc
+
+
+def _classify_model_path(path: Path | None, mmproj_raw: Any) -> ModelOverride | None:
     if path is None:
         return None
     if not path.exists():
-        raise ValueError(f"The override path does not exist: {path}")
-    notes: list[str] = []
+        raise ValueError(f"This path does not exist: {path}. Choose a file or folder that the app can access.")
     if path.is_file():
         suffix = path.suffix.casefold()
         if suffix == ".gguf":
@@ -317,50 +323,32 @@ def classify_model_path(raw: Any, mmproj_raw: Any = "") -> ModelOverride | None:
                     f"{path.name} is a multimodal projector (mmproj), not a model. Put it in the mmproj "
                     "field and point the model field at the main .gguf file."
                 )
-            mmproj = _resolve_mmproj(path, mmproj_raw, notes)
-            return ModelOverride("gguf", path, mmproj, _file_size(path), "", tuple(notes))
+            return _gguf_override(path, mmproj_raw)
         if suffix == ".safetensors":
-            folder = path.parent
-            if not _has_transformers_weights(folder) or not _is_omni_folder(folder):
-                return _vlm_override(path)
-            return ModelOverride(
-                "transformers",
-                folder,
-                None,
-                _safetensors_bytes(folder),
-                _transformers_model_type(folder),
-                tuple(notes),
-            )
+            return _omni_override(path.parent, path) or _vlm_override(path)
         raise ValueError(
-            f"Unsupported model file {path.name}: expected a .gguf file, a model.safetensors file, "
-            "or a folder containing the checkpoint."
-        )
-    ggufs = _gguf_files(path)
-    if ggufs:
-        models = [item for item in ggufs if not _is_mmproj(item)]
-        if not models:
-            raise ValueError(
-                f"{path} only contains a multimodal projector; add the main .gguf model file or point at it directly."
-            )
-        model = _pick_gguf_model(models, path)
-        mmproj = _resolve_mmproj(model, mmproj_raw, notes)
-        return ModelOverride("gguf", model, mmproj, _file_size(model), "", tuple(notes))
-    if _has_transformers_weights(path) and _is_omni_folder(path):
-        return ModelOverride(
-            "transformers",
-            path,
-            None,
-            _safetensors_bytes(path),
-            _transformers_model_type(path),
-            tuple(notes),
+            f"Unsupported model file {path.name}. Choose a .gguf or .safetensors file, or the whole model folder."
         )
     if _is_ctranslate2_folder(path):
-        return ModelOverride("ctranslate2", path, None, _file_size(path / "model.bin"), "", tuple(notes))
-    if _safetensors_bytes(path):
-        return _vlm_override(path)
+        return ModelOverride("ctranslate2", path, None, _file_size(path / "model.bin"))
+    ggufs = _gguf_files(path)
+    models = _gguf_groups(ggufs)
+    weights = vlm_files.group_weight_files(path)
+    if len(weights) > 1 or models:
+        weights = [group for group in weights if len(group) > 1 or vlm_files.describe_tail(group[0]) is None]
+    if len(models) + len(weights) > 1:
+        message = "Several GGUF model files" if len(models) > 1 else "Several models"
+        raise ValueError(f"{message} found in {path.name}. Choose one under Your own model or select a single file.")
+    if models:
+        return _gguf_override(models[0][0], mmproj_raw)
+    if weights:
+        return _omni_override(path) or _vlm_override(path)
+    if ggufs:
+        raise ValueError(f"{path.name} only contains a multimodal projector. Choose the main .gguf model file.")
     raise ValueError(
-        f"No model files were found in {path}: expected a .gguf file, config.json with safetensors weights, "
-        "or a faster-whisper folder with model.bin and config.json."
+        f"No model files were found directly in {path}. If your models are in subfolders, pick one under "
+        "Your own model or open its folder. Choose a .gguf or .safetensors file for vision, "
+        "or a folder with model.bin and config.json for faster-whisper."
     )
 
 
@@ -560,7 +548,8 @@ def describe_override(
         else:
             override = resolve_main_override(variant_key, raw, mmproj_raw)
     except ValueError as exc:
-        return {"state": "error", "text": str(exc), "override": None}
+        return {"state": "error", "text": str(exc), "override": None,
+                "needs_tail": isinstance(exc, vlm_files.IncompleteCheckpoint) and exc.needs_tail}
     if override is None:
         return {"state": "off", "text": "", "override": None}
     notes = list(override.notes)

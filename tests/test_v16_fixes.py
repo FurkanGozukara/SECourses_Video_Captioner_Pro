@@ -317,7 +317,7 @@ def test_d11_consecutive_jobs_reuse_shared_worker(tmp_path: Path, monkeypatch: p
 
 # D1 / D21 and Esc-Esc: cancel notes cannot overwrite terminal status.
 def test_d1_d21_cancel_note_is_separate_and_escape_rearms_after_expiry(
-    app: Any, monkeypatch: pytest.MonkeyPatch
+    app: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     ctx = app.vcap_context
     handles = ctx.caption_handles
@@ -381,8 +381,10 @@ def test_d1_d21_cancel_note_is_separate_and_escape_rearms_after_expiry(
 
     monkeypatch.setattr(ctx.pipeline_client, "run_job", cancelled_job)
     run_caption = ctx.states["caption_run_handler"]
-    values = ctx.registry.dict_to_values(ctx.registry.defaults())
-    updates = run_caption(*values, ["fake.mp4"], "upload", "video")
+    clip = tmp_path / "fake.mp4"
+    clip.touch()
+    values = ctx.registry.dict_to_values({**ctx.registry.defaults(), "input_files": [str(clip)]})
+    updates = run_caption(*values, [str(clip)], "upload", "video", {})
     next(updates)
     assert started.wait(1.0)
     handlers["request"]()
@@ -526,6 +528,8 @@ def test_d13_idle_release_and_worker_stop_are_logged() -> None:
             return self.alive
 
         def send(self, value: dict[str, Any]) -> None:
+            if value.get("cmd") == "unload":
+                client._events.put({"ev": "unloaded", "released": client._resident_variant, "skipped": False})
             if value.get("cmd") == "exit":
                 self.alive = False
 
@@ -553,6 +557,7 @@ def test_d13_idle_release_and_worker_stop_are_logged() -> None:
         while expected not in get_log().tail(50) and time.monotonic() < deadline:
             time.sleep(0.05)
         assert expected in get_log().tail(50)
+        assert not worker.alive and client._worker is None
     finally:
         client.shutdown()
 

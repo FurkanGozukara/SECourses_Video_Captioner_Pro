@@ -157,8 +157,8 @@ def test_zip_upload_descends_wrapper_folder_and_can_enable_recursive_scan(
         assert Path(result[0]).name == "top"
         assert result[1]["value"] is True
         assert {Path(path).name for path in result[9]} == {"a.mp4", "b.png"}
-        assert "Extracted 2 files" in result[10]
-        assert f"using {result[0]}" in result[10]
+        assert result[11]["visible"] and "Extracted 2 files" in result[11]["value"]
+        assert f"using {result[0]}" in result[11]["value"]
 
         nested_archive = tmp_path / "nested-only.zip"
         with zipfile.ZipFile(nested_archive, "w") as bundle:
@@ -178,7 +178,7 @@ def test_zip_upload_descends_wrapper_folder_and_can_enable_recursive_scan(
         assert {Path(path).name for path in nested[9]} == {"a.mp4", "b.png"}
         assert (
             "Scan subfolders enabled because the media sit in subfolders."
-            in nested[10]
+            in nested[11]["value"]
         )
     finally:
         ctx.pipeline.shutdown()
@@ -225,7 +225,7 @@ def test_non_playable_video_uses_a_poster_without_assigning_gradio_video(
     poster = Path(image["value"])
     assert image["visible"] is True and poster.is_file()
     assert calls and calls[0][0] == source
-    assert "Preview shows the first frame: mp4/vp9/opus is not browser-playable" in detail
+    assert "Input preview uses the first frame for this format (mp4/vp9/opus)." in detail
     assert "Trim range still works." in detail
     assert source.name in gallery
     assert modality == "video_audio" and duration == 1680.0

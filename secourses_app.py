@@ -36,6 +36,10 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=APP_NAME)
     parser.add_argument("--share", action="store_true", help="Create a temporary public Gradio share link.")
     parser.add_argument(
+        "--allow-model-browser", action="store_true",
+        help="Allow remote users to browse folders, models and media on this machine. Use only with trusted access.",
+    )
+    parser.add_argument(
         "--server-name",
         default=None,
         help="Interface/address for the Gradio server. Omitted by default so Gradio picks its own.",
@@ -80,7 +84,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     (TEMP_DIR / "gradio").mkdir(parents=True, exist_ok=True)
     _startup_banner()
 
-    demo = build_app()
+    host = args.server_name or os.environ.get("GRADIO_SERVER_NAME") or "127.0.0.1"
+    local = host in {"localhost", "127.0.0.1", "::1", "[::1]"} and not args.share
+    demo = build_app(model_browser_access="remote" if args.allow_model_browser else local)
     gr.set_static_paths([APP_DIR])
     favicon = APP_DIR / "assets" / "favicon.svg"
     # Passing server_name/server_port pins Gradio to exactly that address and port,

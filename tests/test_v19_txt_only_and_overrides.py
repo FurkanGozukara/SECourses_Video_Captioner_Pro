@@ -704,7 +704,7 @@ def test_build_app_registers_txt_only_and_override_controls(tmp_path: Path) -> N
     status = override_status_html(str(gguf), "", "", "", "qwen3_omni_instruct_int4", "none")
     assert "vc-ok" in status and "Custom-Omni-Q3_K_M.gguf" in status
     assert "vc-err" in override_status_html(str(gguf), "", "", "", "timechat_int4", "none")
-    assert "None of your own models is selected" in override_status_html("", "", "", "", "qwen3_omni_instruct_int4", "none")
+    assert "Using the built-in model" in override_status_html("", "", "", "", "qwen3_omni_instruct_int4", "none")
     ct2 = _ct2_folder(tmp_path)
     note = whisper_override_note_html(str(ct2))
     assert note["visible"] is True and "Custom Whisper model folder" in note["value"]

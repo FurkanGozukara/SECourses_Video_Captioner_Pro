@@ -187,7 +187,7 @@ def gate_tab_timers(tabs: gr.Tabs, background: Mapping[str, float]) -> dict[str,
     return {str(tab.id): found for tab, found in timers.items()}
 
 
-def build_app() -> gr.Blocks:
+def build_app(*, model_browser_access: bool | str = True) -> gr.Blocks:
     """Construct the complete Gradio application without launching a server."""
 
     app_log = get_log()
@@ -203,6 +203,7 @@ def build_app() -> gr.Blocks:
         app_log=app_log,
     )
 
+    context.states["model_browser_access"] = model_browser_access
     with gr.Blocks(
         title=APP_NAME,
         delete_cache=(86_400, 86_400),

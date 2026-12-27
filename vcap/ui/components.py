@@ -31,6 +31,7 @@ from vcap.core.paths import (
 )
 from vcap.core.presets import PresetError
 from vcap.ui.theme import TOGGLE_ACCORDIONS_JS
+from vcap.ui.model_browser import model_browser
 
 if TYPE_CHECKING:
     from vcap.ui.app import UiContext
@@ -1086,6 +1087,16 @@ def media_input_block(
     modality_state = gr.Textbox(value="video_audio", visible=False)
     duration_state = gr.Number(value=0.0, visible=False)
     existing_extension_state = gr.State(str(default_existing_extension or ".txt"))
+    browser_access = ctx.states.get("model_browser_access", False)
+
+    def browse_input(field: gr.Textbox, kind: str) -> None:
+        if browser_access:
+            picker = model_browser(
+                kind, enabled=browser_access, start=field, media_kinds=selected_kinds,
+                elem_id=f"{input_tabs_elem_id}-browse-{kind}",
+            )
+            picker.input(lambda value: value, inputs=picker, outputs=field,
+                         queue=False, show_progress="hidden", api_visibility="private")
     ctx.states.update(
         {
             state_key("resolved_inputs"): resolved_state,
@@ -1122,9 +1133,11 @@ def media_input_block(
             with gr.Tab("📄 File path", id="path") as path_tab:
                 path = gr.Textbox(
                     label="File path",
-                    placeholder="Paste a file path — same as uploading",
-                    info="Quoted, mixed-separator, and non-ASCII paths are supported.",
+                    placeholder="Full path to a file on the computer running the app",
+                    info="Choose a file or paste its path to preview it." if browser_access else "Paste the file path on the server.",
+                    elem_id=f"{input_tabs_elem_id}-file-path",
                 )
+                browse_input(path, "media")
                 ctx.reg(
                     setting_key("input_path"),
                     path,
@@ -1138,8 +1151,10 @@ def media_input_block(
                 folder = gr.Textbox(
                     label="Input folder",
                     placeholder=folder_placeholder,
-                    info="The light scan reads filenames only; media is probed during processing.",
+                    info="Check the file count below. Turn on Scan subfolders to include nested folders.",
+                    elem_id=f"{input_tabs_elem_id}-folder-path",
                 )
+                browse_input(folder, "batch")
                 ctx.reg(
                     setting_key("batch_input_folder"),
                     folder,

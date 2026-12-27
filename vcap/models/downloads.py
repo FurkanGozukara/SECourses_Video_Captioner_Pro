@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import queue
 import re
@@ -23,6 +25,53 @@ from .registry import MODELS_DIR, get_variant, resolve_model_dir, variant_is_rea
 ProgressCallback = Callable[..., None]
 _DISK_USAGE_CACHE: dict[str, int] = {}
 _DISK_USAGE_CACHE_LOCK = threading.Lock()
+
+_H3_REVISION = "1680a5758b7f060a24e76e27703049e3ee263fbc"
+_H3_SHA256 = "8af81d26e9cd62b3f45b42df92f33247459e5c9e46c82752a26632ad9540e0d4"
+_H3_BYTES = 7_609_128_659
+
+
+def ensure_h3_tail(encoder: str, progress: ProgressCallback) -> Path:
+    """Install only the known H3 companion, after an explicit click for a matching encoder."""
+    from huggingface_hub import hf_hub_download
+    from .custom_models import ensure_custom_root
+    from .overrides import classify_model_path
+    from .vlm_files import H3_TAIL_FILE, H3_TAIL_REPO, IncompleteCheckpoint, describe_tail
+
+    try:
+        found = classify_model_path(encoder)
+    except IncompleteCheckpoint as exc:
+        if not exc.needs_tail:
+            raise
+    else:
+        if found and found.tail:
+            return found.tail
+        raise ValueError("Select the Qwen3-VL 32B H3 encoder first.")
+
+    folder = ensure_custom_root()
+    target = folder / H3_TAIL_FILE
+    if target.exists() or target.is_symlink():
+        raise ValueError(f"Check the existing file {target}. It could not be used and was left untouched.")
+    # Keep partial and unverified weights outside the tail search paths.
+    staging = folder / ".cache" / "h3"
+    if not staging.exists() and shutil.disk_usage(folder).free < _H3_BYTES:
+        raise ValueError(f"Free 7.6 GB in {folder}, or put the generation tail beside the encoder and scan again.")
+    progress(0, desc="Downloading the 7.6 GB H3 generation tail…")
+    path = Path(hf_hub_download(
+        repo_id=H3_TAIL_REPO, filename=H3_TAIL_FILE, revision=_H3_REVISION, local_dir=staging,
+    ))
+    progress(0.98, desc="Checking the H3 generation tail…")
+    with path.open("rb") as stream:
+        verified = path.stat().st_size == _H3_BYTES and hashlib.file_digest(stream, "sha256").hexdigest() == _H3_SHA256
+    if not verified or describe_tail(path) != (50, 64, 5120):
+        raise ValueError(f"Verification failed for {path}. Save the matching file beside the encoder and scan again.")
+    if target.exists() or target.is_symlink():
+        raise ValueError("A file appeared during the download. Press Scan again to check it.")
+    path.rename(target)
+    selected = classify_model_path(encoder)
+    if not selected or selected.tail is None:
+        raise ValueError("The tail was saved. Select the H3 encoder again.")
+    return selected.tail
 
 
 @dataclass(frozen=True)
@@ -413,6 +462,7 @@ def ensure_model(
 __all__ = [
     "DeleteReport",
     "delete_variant_files",
+    "ensure_h3_tail",
     "ensure_model",
     "format_status_line",
     "invalidate_variant_disk_usage",
