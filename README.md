@@ -257,15 +257,33 @@ The downloader menu includes Qwen3-Omni Instruct, Thinking, and Captioner in bot
 
 The default first-launch preset is Qwen3-Omni Instruct video. Select the VRAM tier that matches the physical GPU; the app then applies the associated precision, media budget, and attention plan. Decoder placement is automatic on every tier: at load time the app measures free VRAM, estimates the job's activation peak from the media it will process, keeps 2 GB free, and block-swaps the remaining decoder layers from pinned RAM through a prefetching ring of GPU slots (see [docs/BLOCK_SWAP.md](docs/BLOCK_SWAP.md)). The `Block swap & offload plan` section of the Model panel shows what that resolves to: with `Automatic block swap` on, the `Decoder layers to block-swap` slider displays the swapped-layer count the loader is expected to choose for the selected variant, GPU, media budget, and reserve, and the line under it reports the expected peak against free VRAM. Uncheck `Automatic block swap` to set the swapped count yourself (0 keeps the whole decoder on the GPU); `VRAM to keep free (GB)` and `Swap slots` tune the automatic plan.
 
-## Custom model overrides (experimental)
+## Your own models
 
-**Caption > Caption options > Model > Override model loading (experimental)** loads local checkpoints instead of the registered files of the selected variant. Leave a field empty to use the regular model; nothing is downloaded while an override is set.
+**Caption > Caption options > Model > Your own model** runs your models instead of the registered files of the selected variant.
 
-- **Video / main caption model override**: a `.gguf` file (or a folder containing one) or a Transformers checkpoint folder. The selected Model variant still provides the prompts, media limits, and generation controls; the backend follows the file. A GGUF always runs through the private `llama-server`, so a Q2/Q3 or abliterated Qwen3-Omni conversion, or another llama.cpp multimodal model such as Qwen2.5-VL, works with a Qwen3-Omni Instruct, Thinking, or Captioner variant selected as the base. A Transformers folder must belong to the selected family (`config.json` `model_type` is checked before loading).
-- **mmproj file (optional)**: the multimodal projector for a GGUF override. Empty auto-detects an `mmproj*.gguf` beside the model; set it when the projector lives elsewhere or several exist. A GGUF without any projector is text-only.
-- **Audio caption model override**: replaces the model behind Processing Pipeline > 8. A Qwen3-Omni Captioner `.gguf` or Transformers folder replaces the sound-caption model; a faster-whisper (CTranslate2) folder containing `model.bin` replaces the Whisper speech model for caption jobs and the Transcribe tab, which shows a note while the override is active. Its own optional mmproj field works like the main one.
+1. Put each model into its own folder inside `models/custom` (**Open custom models folder** opens it).
+2. Press **Scan again** and pick the model from the list.
+3. Leave **Precision for your model** on Auto, or choose BF16, INT8, or INT4.
 
-The status line under the fields reports what was detected (format, size, projector, family compatibility) or why a path cannot be used, and Start refuses to run with a missing or incompatible override. Override paths are stored in universal presets and in `metadata.json` (`model_info.override` and `model_info.audio_override`), apply to Chat and Caption Editor regeneration, and changing them switches the resident model automatically. llama-server's advertised modalities are honoured: a custom model without an audio encoder is captioned from its sampled frames with a logged warning, and an audio rejection is retried once without audio. Models outside the shipped families (for example Qwen2.5-VL) are not tuned for the shipped prompt presets, so review their captions before a large batch.
+| What you have | What the folder needs |
+| --- | --- |
+| Transformers model (Qwen3-VL, Qwen3.5, Qwen2.5-VL, Qwen2-VL, InternVL, LLaVA-OneVision, SmolVLM, Gemma 3, and other image-text models of the installed Transformers) | All files of the model page: `config.json`, the tokenizer and preprocessor files, and every `.safetensors` part |
+| One `.safetensors` file of a Qwen3-VL or Qwen2.5-VL model, as ComfyUI uses it (BF16, FP8, INT8 ConvRot, NVFP4) | Only that file |
+| MiniMax H3 text encoder (`qwen3vl_32b_..._h3_...safetensors`) | The encoder and a generation tail, see below |
+| GGUF model | The `.gguf` file and its `mmproj` `.gguf` file |
+
+**MiniMax H3 text encoders** hold only layers 0-49 of the 64-layer Qwen3-VL 32B model and no output layer, so the file alone cannot write text. Put a matching generation tail beside it, for example `qwen3vl_32b_h3_instruct_generation_tail_50_63_int8_convrot.safetensors` (7.6 GB) from [ethanfel/Qwen3-VL-32B-H3-ComfyUI-Generation-Tails](https://huggingface.co/ethanfel/Qwen3-VL-32B-H3-ComfyUI-Generation-Tails). The app finds and joins it by itself.
+
+**Precision.** Weights are read from disk in pieces and converted on the GPU, so no converted copy is written and system RAM stays free. Auto uses the best precision whose weights fit the GPU completely and INT4 otherwise. Measured on an RTX 5090, Qwen3-VL 32B in INT4 used 20.4 GB while captioning a video and wrote about 12 tokens per second; with only 22 GB free, 7 of its 64 layers are swapped and it writes about 5 tokens per second. When a model still does not fit, its decoder layers are block-swapped like those of the built-in models.
+
+**Extra folder to scan** (in the section below the list) adds one folder outside `models`, for example `ComfyUI/models/text_encoders`. The same section holds the exact path fields, the optional mmproj path, and the audio caption model: a Qwen3-Omni Captioner `.gguf` or Transformers folder replaces the sound-caption model of Processing Pipeline > 8, and a faster-whisper (CTranslate2) folder with `model.bin` replaces the Whisper speech model for caption jobs and the Transcribe tab.
+
+Notes:
+
+- The Model variant above the list keeps providing the prompts, media limits, and generation defaults; the app selects a suitable one when you pick a model.
+- Vision models cannot hear. Video sound is switched off for them, and the prompts describe only what is visible. Use a Qwen3-Omni model when captions must include speech, music, or sounds.
+- The shipped prompts are tuned for the built-in models, so check a few captions before a large batch.
+- The status line shows what was detected or why a file cannot be used, and Start refuses an unusable model. The choice is stored in presets and in `metadata.json`, and it applies to Chat and Caption Editor regeneration.
 
 ## Presets and Persistence
 

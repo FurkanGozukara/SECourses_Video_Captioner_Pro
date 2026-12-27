@@ -31,7 +31,7 @@ def test_build_app_registry_and_presets_smoke(tmp_path: Path, monkeypatch) -> No
         entries = {entry.key: entry for entry in registry.entries()}
         assert entries["vram_reserve_gb"].section == "model"
         assert entries["swap_slots"].choices == (1, 2, 3, 4)
-        assert entries["blocks_to_swap"].maximum == 48
+        assert entries["blocks_to_swap"].maximum == 96
         # Presets saved before the block-swap controls existed still apply.
         legacy, legacy_warnings = registry.coerce(
             {"model_key": "qwen3_omni_instruct_int8", "gpu_layers": "36"}

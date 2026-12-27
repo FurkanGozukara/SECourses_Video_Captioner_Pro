@@ -621,6 +621,26 @@ PRESETS: tuple[PromptPreset, ...] = (
         tags=("qwen3", "video", "audiovisual", "dense", "default"),
     ),
     PromptPreset(
+        id="qwen3_video_visual",
+        label="Dense video — visible content only",
+        group="Model-native",
+        description="Describes only what can be seen. Selected for your own vision models, which cannot hear; also suits silent videos.",
+        system_prompt=None,
+        user_prompt=(
+            "Describe the video in one {{CAPTION_LENGTH}} {{LANGUAGE}} paragraph, following the visible events in chronological order. "
+            "Ground the caption in subjects, clothing, objects, setting, physical action, interactions, camera framing and movement, lighting, and readable screen text. "
+            "Write only about what is visible and mark uncertain details rather than guessing. "
+            "Use objective present tense with no heading, bullet list, analysis, or unsupported intent. {{AVOID}} {{EXTRA_INSTRUCTIONS}}"
+        ),
+        applies_to_models=QWEN_GENERIC,
+        modalities=("video",),
+        output_format="text",
+        post_processor="plain",
+        generation_overrides=QWEN_GREEDY,
+        recommended_media=GENERIC_VIDEO_MEDIA,
+        tags=("qwen3", "video", "visual", "dense"),
+    ),
+    PromptPreset(
         id="qwen3_scene_changes",
         label="Qwen3-Omni — scene changes",
         group="Model-native",
@@ -1210,6 +1230,10 @@ _DEFAULT_PRESET_IDS: dict[tuple[str, str], str] = {
 }
 
 
+# Neutral video prompt for models without hearing; the family defaults above stay as they are.
+VISUAL_VIDEO_PRESET_ID = "qwen3_video_visual"
+
+
 def default_preset_for(model_family: str, modality: str) -> PromptPreset:
     """Return the product default for a supported model-family/modality pair."""
 
@@ -1231,6 +1255,7 @@ __all__ = [
     "PromptPreset",
     "TEMPLATE_VARIABLES",
     "TIMECHAT_OFFICIAL_PROMPT",
+    "VISUAL_VIDEO_PRESET_ID",
     "default_preset_for",
     "get_preset",
     "list_presets",

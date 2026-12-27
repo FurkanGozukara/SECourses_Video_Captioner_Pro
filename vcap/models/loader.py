@@ -100,6 +100,8 @@ class LoadedModel:
     gpu_index: int = 0
     # JSON-safe description of a custom checkpoint override, when one was loaded.
     override: dict[str, Any] | None = None
+    # Key of the observed-memory cache; empty uses the variant key.
+    activation_key: str = ""
 
 
 def _emit(callback: ProgressCallback | None, message: str, fraction: float | None = None) -> None:
@@ -235,6 +237,23 @@ def _block_swap_layers(model: Any, family: str, expected_count: int) -> Any:
             f"Block-swap decoder layer {index} is {actual}, expected {expected_class}"
         )
     return layers
+
+
+def _measure_vram(torch: Any, torch_device: Any, physical_gpu_index: int) -> tuple[int, int, int]:
+    """Return ``(free, total, used by others)`` VRAM bytes and reset the peak counters."""
+
+    # The peak counters do not exist until CUDA has been initialised in this process.
+    torch.cuda.init()
+    torch.cuda.reset_peak_memory_stats(torch_device)
+    free, total = (int(value) for value in torch.cuda.mem_get_info(torch_device))
+    # WDDM may report a CUDA virtual budget that excludes other processes'
+    # dedicated allocations. Plan against the smaller physical free value.
+    snapshot = resource_snapshot(physical_gpu_index)
+    if float(snapshot.get("vram_total_gb", 0.0) or 0.0) > 0:
+        physical_free = int(float(snapshot.get("vram_free_gb", 0.0) or 0.0) * 1024**3)
+        free = min(free, max(0, physical_free))
+    reserved = int(torch.cuda.memory_reserved(torch_device))
+    return free, total, max(0, total - free - reserved)
 
 
 def _apply_vram_hard_cap(
@@ -785,6 +804,26 @@ def load_model(
             runtime=runtime,
             override=override,
         )
+    if override_kind == "vlm":
+        from .vlm_loader import load_vlm_model
+
+        loaded = load_vlm_model(
+            variant,
+            override,
+            spec=spec,
+            device=device,
+            gpu_index=physical_gpu_index,
+            attention=attention,
+            offload=offload,
+            dtype=dtype,
+            progress_cb=progress_cb,
+            budget_hint=budget_hint,
+            last_token_logits=last_token_logits,
+            runtime=runtime,
+            compile_model=compile_model,
+        )
+        _SWITCH_REGISTRY.add(loaded)
+        return loaded
     import torch
 
     started = time.perf_counter()
@@ -834,21 +873,7 @@ def load_model(
     other_vram_bytes = 0
     vram_cap_bytes = 0
     if cuda_load:
-        torch.cuda.reset_peak_memory_stats(torch_device)
-        free_vram_bytes, total_vram_bytes = (
-            int(value) for value in torch.cuda.mem_get_info(torch_device)
-        )
-        # WDDM may report a CUDA virtual budget that excludes other processes'
-        # dedicated allocations. Plan against the smaller physical free value.
-        snapshot = resource_snapshot(physical_gpu_index)
-        if float(snapshot.get("vram_total_gb", 0.0) or 0.0) > 0:
-            physical_free = int(float(snapshot.get("vram_free_gb", 0.0) or 0.0) * 1024**3)
-            free_vram_bytes = min(free_vram_bytes, max(0, physical_free))
-        reserved_at_start = int(torch.cuda.memory_reserved(torch_device))
-        other_vram_bytes = max(
-            0,
-            total_vram_bytes - free_vram_bytes - reserved_at_start,
-        )
+        free_vram_bytes, total_vram_bytes, other_vram_bytes = _measure_vram(torch, torch_device, physical_gpu_index)
         # Set the allocator limit before checkpoint tensors reach CUDA, so it
         # also protects loading and legacy offload, not only generation.
         vram_cap_bytes = _apply_vram_hard_cap(
@@ -1154,6 +1179,7 @@ def unload_model(
         variant_key = None
         backend = "transformers"
         note(f"Could not read loaded-model metadata: {exc}")
+    custom_name = (getattr(loaded, "override", None) or {}).get("name")
     try:
         physical_gpu_index = int(getattr(loaded, "gpu_index", 0) or 0)
     except Exception as exc:
@@ -1382,7 +1408,7 @@ def unload_model(
 
     seconds = time.perf_counter() - started
     freed = max(0.0, before - after)
-    label = variant_key if variant_key is not None else "<unknown>"
+    label = str(custom_name or variant_key or "<unknown>")
     try:
         get_log().log(
             f"Unloaded {label} ({backend}) in {seconds:.1f}s: "
@@ -1450,6 +1476,8 @@ class ModelCache:
             ("variant", variant_key),
             ("override", str(getattr(override, "path", "")) if override is not None else ""),
             ("override_mmproj", str(getattr(override, "mmproj", "") or "") if override is not None else ""),
+            ("override_tail", str(getattr(override, "tail", "") or "")),
+            ("override_precision", str(getattr(override, "precision", "") or "")),
             ("device", str(kwargs.get("device", "cuda:0"))),
             ("gpu_index", kwargs.get("gpu_index")),
             ("attention", str(kwargs.get("attention", "auto"))),

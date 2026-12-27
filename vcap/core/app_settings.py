@@ -14,7 +14,7 @@ from .paths import normalize_path
 APP_SETTINGS_PATH = Path(__file__).resolve().parents[2] / "app_settings.json"
 _DEFAULT_LOGS_DIR = APP_SETTINGS_PATH.parent / "logs"
 _PATH_KEYS = ("outputs_dir", "temp_dir", "models_dir", "logs_dir")
-_OPTIONAL_PATH_KEYS = ("ffmpeg_path",)
+_OPTIONAL_PATH_KEYS = ("ffmpeg_path", "custom_models_dir")
 _BOOL_KEYS = (
     "save_processed_files",
     "scan_subfolders",
@@ -82,8 +82,9 @@ def save_app_settings(
         if raw is None or not str(raw).strip():
             raise ValueError(f"{key} cannot be empty")
         payload[key] = str(normalize_path(raw))
+    kept = load_app_settings(target)
     for key in _OPTIONAL_PATH_KEYS:
-        raw = settings.get(key, "")
+        raw = settings.get(key, kept.get(key, ""))
         payload[key] = str(normalize_path(raw)) if str(raw or "").strip() else ""
     for key in _BOOL_KEYS:
         payload[key] = bool(settings.get(key, False))
@@ -115,4 +116,23 @@ def save_app_settings(
     return target
 
 
-__all__ = ["APP_SETTINGS_PATH", "load_app_settings", "save_app_settings"]
+def remember_app_setting(key: str, value: Any, path: str | os.PathLike[str] | None = None) -> None:
+    """Change one optional path in the settings file and leave every other key as it is."""
+
+    if key not in _OPTIONAL_PATH_KEYS:
+        raise KeyError(key)
+    target = _settings_path(path)
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    payload[key] = str(normalize_path(value)) if str(value or "").strip() else ""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    os.replace(temporary, target)
+
+
+__all__ = ["APP_SETTINGS_PATH", "load_app_settings", "remember_app_setting", "save_app_settings"]

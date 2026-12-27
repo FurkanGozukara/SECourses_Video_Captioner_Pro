@@ -14,6 +14,27 @@ if TYPE_CHECKING:
 
 CHANGELOG_ENTRIES: list[tuple[str, str, str]] = [
     (
+        "v2.1",
+        "2026-12-27",
+        """
+### Use your own models
+
+- **Your own model** in Caption → Caption options → Model: put a model into `models/custom` (one folder per model), press **Scan again**, and pick it from the list. It then works for single captions, folder batches, Chat, and Caption Editor regeneration. Nothing is downloaded or changed in your files.
+- **Works with most vision-language models**: Transformers folders of any image-text model the installed Transformers can run (Qwen3-VL, Qwen3.5, Qwen2.5-VL, Qwen2-VL, InternVL, LLaVA-OneVision, SmolVLM, Gemma 3, and many more), including fine-tuned and abliterated versions, and GGUF files with their mmproj.
+- **Single .safetensors files from ComfyUI work too**: Qwen3-VL and Qwen2.5-VL text encoders load without a config file, in BF16, FP8, INT8 ConvRot, or NVFP4 format.
+- **MiniMax H3 text encoders can write captions.** The H3 file contains only the first 50 of 64 layers of Qwen3-VL 32B. Put the matching generation tail into the same folder and the app joins the two automatically; without it, the list says exactly which file is missing.
+- **Precision for your model**: Auto keeps the best quality that fits your GPU, or choose BF16, INT8, or INT4. Conversion happens while loading, so a 59 GB model runs on a 24 GB class GPU in INT4 without a separate conversion step or extra disk space. Larger models use block swap like the built-in ones.
+- **Extra folder to scan**: keep models where they already are, for example in your ComfyUI folder. The folder is remembered.
+- Vision models cannot hear. The app switches video sound off for them and selects the new **Dense video — visible content only** prompt.
+- An input longer than a model can read now stops with a clear message instead of producing nonsense.
+
+### Interface
+
+- Upgraded to Gradio 6.34: smoother streaming of long chat replies, large lists that load while you scroll, and Windows fixes for cached files being removed too early.
+- All tabs stay visible on narrow windows; they wrap to a second row instead of hiding in a menu.
+""".strip(),
+    ),
+    (
         "v2.0",
         "2026-10-28",
         """

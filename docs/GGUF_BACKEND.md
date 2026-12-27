@@ -96,7 +96,7 @@ that fidelity for the GGUF frame-plus-audio fallback would be surprising.
 
 ## Custom GGUF overrides
 
-**Caption > Model > Override model loading (experimental)** starts the same
+**Caption > Model > Your own model** starts the same
 private `llama-server` with an arbitrary local GGUF instead of a registered
 variant. Point the video / main override at a `.gguf` file or a folder that
 holds one; an `mmproj*.gguf` beside the model is picked up automatically and

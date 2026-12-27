@@ -36,6 +36,7 @@ def test_app_settings_unicode_round_trip_and_corrupt_fallback(tmp_path: Path) ->
         "play_sound_on_finish": True,
         "open_output_folder_on_single_finish": True,
         "ffmpeg_path": "",
+        "custom_models_dir": "",
     }
     assert not list(settings_path.parent.glob("*.tmp"))
 

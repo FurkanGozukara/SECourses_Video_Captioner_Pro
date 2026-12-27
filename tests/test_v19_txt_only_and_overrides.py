@@ -266,9 +266,9 @@ def test_main_override_family_rules(tmp_path: Path) -> None:
     assert resolve_main_override("qwen3_omni_instruct_bf16", str(hf_omni)) is not None
     with pytest.raises(ValueError, match="qwen3_omni_moe"):
         resolve_main_override("timechat_int4", str(hf_omni))
-    hf_vl = _transformers_folder(tmp_path, "qwen2_5_vl")
-    with pytest.raises(ValueError, match="GGUF conversion"):
-        resolve_main_override("qwen3_omni_instruct_int4", str(hf_vl))
+    broken_vl = _transformers_folder(tmp_path, "qwen2_5_vl")
+    with pytest.raises(ValueError, match="not a valid safetensors file"):
+        resolve_main_override("qwen3_omni_instruct_int4", str(broken_vl))
     ct2 = _ct2_folder(tmp_path)
     with pytest.raises(ValueError, match="audio caption model override"):
         resolve_main_override("qwen3_omni_instruct_int4", str(ct2))
@@ -336,7 +336,7 @@ def test_describe_override_and_settings_problems(tmp_path: Path) -> None:
         }
     )
     assert len(problems) == 2
-    assert problems[0].startswith("Video / main model override:")
+    assert problems[0].startswith("Your own model:")
     assert problems[1].startswith("Audio caption model override:") and "does not exist" in problems[1]
 
 
@@ -704,7 +704,7 @@ def test_build_app_registers_txt_only_and_override_controls(tmp_path: Path) -> N
     status = override_status_html(str(gguf), "", "", "", "qwen3_omni_instruct_int4", "none")
     assert "vc-ok" in status and "Custom-Omni-Q3_K_M.gguf" in status
     assert "vc-err" in override_status_html(str(gguf), "", "", "", "timechat_int4", "none")
-    assert "No override set" in override_status_html("", "", "", "", "qwen3_omni_instruct_int4", "none")
+    assert "None of your own models is selected" in override_status_html("", "", "", "", "qwen3_omni_instruct_int4", "none")
     ct2 = _ct2_folder(tmp_path)
     note = whisper_override_note_html(str(ct2))
     assert note["visible"] is True and "Custom Whisper model folder" in note["value"]

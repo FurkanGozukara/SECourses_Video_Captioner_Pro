@@ -358,7 +358,7 @@ def build(ctx: "UiContext") -> None:
             )
             generate_toml = action_button("Generate", "emerald")
             open_toml_folder = action_button("Open folder", "teal")
-        # Gradio 6.26 rejects language="toml"; plain Code preserves formatting.
+        # gr.Code has no TOML highlighter; plain Code preserves the formatting.
         toml_code = gr.Code(value="", language=None, lines=18, label="Generated TOML", buttons=["copy", "download"])
         toml_status = gr.Markdown("", elem_classes=["vc-status"])
 

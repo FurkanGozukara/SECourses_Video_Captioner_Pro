@@ -25,6 +25,7 @@
     "override_video_mmproj_path": "",
     "override_audio_model_path": "",
     "override_audio_mmproj_path": "",
+    "custom_model_precision": "auto",
     "vram_preset": "auto",
     "attention_backend": "auto",
     "subprocess_mode": true,

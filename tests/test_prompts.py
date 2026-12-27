@@ -63,6 +63,7 @@ EXPECTED_PRESET_IDS = {
     "avocado_dialogue_extract",
     "qwen3_video_describe",
     "qwen3_video_dense",
+    "qwen3_video_visual",
     "qwen3_scene_changes",
     "qwen3_audio_caption",
     "qwen3_captioner_promptfree",
@@ -404,6 +405,7 @@ def test_all_shipped_universal_presets_have_the_versioned_settings_contract():
         "override_video_mmproj_path",
         "override_audio_model_path",
         "override_audio_mmproj_path",
+        "custom_model_precision",
     }
     preset_files = sorted((Path(__file__).parents[1] / "presets_default").glob("*.json"))
     assert len(preset_files) == 19

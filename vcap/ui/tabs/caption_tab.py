@@ -23,6 +23,7 @@ import gradio as gr
 
 from vcap import TEMP_DIR
 from vcap.core.clip_fitness import TRAINER_TARGETS
+from vcap.core.app_settings import load_app_settings, remember_app_setting
 from vcap.core.captions_post import to_srt
 from vcap.core.dataset_captions import (
     DEFAULT_AUDIO_CAPTION_TEMPLATE,
@@ -48,6 +49,7 @@ from vcap.core.subprocess_runner import CancelToken, CancelledError, build_child
 from vcap.core.gpu import _default_gpu_index, resource_snapshot
 from vcap.models import attention as attention_module
 from vcap.models.attention import ATTENTION_CHOICES
+from vcap.models.custom_models import base_variant_for, custom_root, ensure_custom_root, scan_custom_models
 from vcap.models.downloads import ensure_model
 from vcap.models.offload import (
     BudgetHint,
@@ -58,10 +60,12 @@ from vcap.models.offload import (
     plan_model_folder,
 )
 from vcap.models.overrides import (
+    classify_model_path,
     describe_override,
     override_settings_problems,
     whisper_override_folder,
 )
+from vcap.models.vlm_files import PRECISION_LABELS, inspect_vlm, plan_bundle
 from vcap.models.registry import (
     MODEL_SPECS,
     all_variant_choices,
@@ -223,6 +227,7 @@ def _context_info(spec: Any) -> str:
     )
 from vcap.pipeline.job import InputItem, JobResult, JobSpec, OutputSpec
 from vcap.prompts.presets import (
+    VISUAL_VIDEO_PRESET_ID,
     TEMPLATE_VARIABLES,
     default_preset_for,
     get_preset,
@@ -1270,8 +1275,8 @@ def override_status_html(
     variant_key = str(model_key or _INITIAL_VARIANT)
     lines: list[str] = []
     for role, raw, mmproj, title in (
-        ("main", video_path, video_mmproj, "Video / main model"),
-        ("audio", audio_path, audio_mmproj, "Audio caption model"),
+        ("main", video_path, video_mmproj, "Your model"),
+        ("audio", audio_path, audio_mmproj, "Your audio caption model"),
     ):
         info = describe_override(role, raw, mmproj, variant_key, audio_source=str(audio_source or "none"))
         if info["state"] == "off":
@@ -1283,8 +1288,67 @@ def override_status_html(
             line += "<br><span class='vc-help'>" + " ".join(notes) + "</span>"
         lines.append(line)
     if not lines:
-        return "<span class='vc-help'>No override set; the registered files of the selected variant are used.</span>"
+        return "<span class='vc-help'>None of your own models is selected; the model variant above is used.</span>"
     return "<br>".join(lines)
+
+
+_REGISTERED_MODEL_CHOICE = ("Off — use the model variant above", "")
+_CUSTOM_PRECISION_CHOICES = [
+    ("Auto — best that fits", "auto"),
+    ("BF16 — full quality", "bf16"),
+    ("INT8 — half the VRAM", "int8"),
+    ("INT4 — a quarter of the VRAM", "int4"),
+]
+
+
+def custom_model_choices(extra_folder: Any = "", selected: Any = "") -> tuple[list[tuple[str, str]], str]:
+    """Scan for the user's models and return dropdown choices plus a summary line."""
+
+    models = scan_custom_models(extra_folder)
+    choices = [_REGISTERED_MODEL_CHOICE, *((item.label, str(item.path)) for item in models)]
+    current = str(selected or "").strip()
+    if current and current not in {value for _, value in choices}:
+        choices.append((f"{Path(current).name} — set by path", current))
+    ready = sum(item.ready for item in models)
+    waiting = len(models) - ready
+    folder = html.escape(str(custom_root()))
+    if not models:
+        return choices, (
+            f"<span class='vc-help'>No models of your own found yet. Put each model in its own folder inside "
+            f"<code>{folder}</code>, then press Scan again.</span>"
+        )
+    text = f"<span class='vc-ok'>✓ {ready} model{'' if ready == 1 else 's'} ready to use</span>"
+    if waiting:
+        text += f" · <span class='vc-warn'>⚠ {waiting} incomplete; pick one to see what is missing</span>"
+    return choices, f"{text} <span class='vc-help'>· folder: <code>{folder}</code></span>"
+
+
+def custom_model_hears_audio(path: Any, mmproj: Any = "") -> bool:
+    """Return False only for a usable custom model without an audio encoder."""
+
+    if not str(path or "").strip():
+        return True
+    try:
+        override = classify_model_path(path, mmproj)
+    except ValueError:
+        return True
+    return override is None or override.hears_audio
+
+
+def custom_model_prompt(family: str, preset_id: str, hears_audio: bool) -> Any | None:
+    """Return the prompt preset to switch to for a picked model, or ``None`` to keep the current one."""
+
+    try:
+        modalities = set(get_preset(preset_id).modalities)
+        visual = get_preset(VISUAL_VIDEO_PRESET_ID)
+        audiovisual = default_preset_for(family, "video_audio")
+    except KeyError:
+        return None
+    if hears_audio:
+        return audiovisual if preset_id == visual.id else None
+    if family not in visual.applies_to_models or modalities & {"video", "image", "text"}:
+        return None
+    return visual
 
 
 def txt_only_hint_html(enabled: Any) -> str:
@@ -1314,7 +1378,7 @@ def whisper_override_note_html(raw: Any) -> Any:
     if folder is None:
         return gr.update(
             value=(
-                "<span class='vc-help'>The audio caption model override in Caption → Model → Override model loading "
+                "<span class='vc-help'>The audio caption model override in Caption → Model → Your own model "
                 f"({html.escape(text)}) is not a faster-whisper folder, so the Whisper model above is used.</span>"
             ),
             visible=True,
@@ -1322,7 +1386,7 @@ def whisper_override_note_html(raw: Any) -> Any:
     return gr.update(
         value=(
             f"<span class='vc-warn'>⚠ Custom Whisper model folder in use: {html.escape(str(folder))}</span><br>"
-            "<span class='vc-help'>Set in Caption → Model → Override model loading (audio caption model). "
+            "<span class='vc-help'>Set in Caption → Model → Your own model (audio caption model). "
             "The Whisper model dropdown above is ignored until that field is cleared.</span>"
         ),
         visible=True,
@@ -1333,7 +1397,8 @@ _GIB = float(2**30)
 # A fresh worker's CUDA context is not visible to NVML until the worker exists; the
 # loader measures free VRAM after creating it, so the preview budgets for it.
 _CUDA_CONTEXT_ALLOWANCE_BYTES = 384 * 2**20
-_BLOCK_SWAP_SLIDER_MAX = max(family_layer_count(family) for family in MODEL_SPECS)
+# Custom models can be deeper than the registered families (Qwen2.5-VL 72B has 80 layers).
+_BLOCK_SWAP_SLIDER_MAX = max(96, *(family_layer_count(family) for family in MODEL_SPECS))
 
 
 def _blocks_info(layer_count: int) -> str:
@@ -1394,6 +1459,8 @@ def block_swap_preview(
     duration: Any,
     modality: Any,
     pong: Mapping[str, Any] | None = None,
+    override_path: Any = "",
+    precision: Any = "auto",
 ) -> tuple[dict[str, Any], str]:
     """Resolve what the block-swap controls mean for the selected variant right now.
 
@@ -1409,6 +1476,16 @@ def block_swap_preview(
     spec = MODEL_SPECS[family]
     variant = get_variant(variant_key)
     layer_count = family_layer_count(family)
+    custom = None
+    bundle = None
+    if str(override_path or "").strip():
+        try:
+            custom = classify_model_path(override_path)
+            if custom is not None and custom.kind == "vlm":
+                bundle = inspect_vlm(custom.path, tail=custom.tail)
+                layer_count = bundle.layer_total
+        except ValueError as exc:
+            return {"interactive": False}, f"<span class='vc-warn'>{html.escape(str(exc))}</span>"
     try:
         manual = int(float(blocks or 0))
     except (TypeError, ValueError, OverflowError):
@@ -1416,19 +1493,19 @@ def block_swap_preview(
     manual = max(0, min(layer_count, manual))
     slider: dict[str, Any] = {"value": manual, "interactive": not bool(auto), "info": _blocks_info(layer_count)}
 
-    if variant.scheme == "gguf":
+    if (custom is not None and custom.kind == "gguf") or (custom is None and variant.scheme == "gguf"):
         slider["interactive"] = False
         return slider, (
             "<span class='vc-help'>GGUF variants run inside llama-server, which fits its own GPU layer "
             "count at start (<code>--fit</code>); decoder block swap does not apply.</span>"
         )
-    if offload_experts:
+    if offload_experts and bundle is None:
         slider["interactive"] = False
         return slider, (
             "<span class='vc-warn'>Legacy Accelerate expert offload is enabled; block swap is disabled "
             "and Accelerate places every decoder layer.</span>"
         )
-    ready, detail = variant_is_ready(variant_key)
+    ready, detail = (True, "") if custom is not None else variant_is_ready(variant_key)
     if not ready:
         return slider, (
             "<span class='vc-help'>Download the checkpoint to preview the automatic plan "
@@ -1509,16 +1586,18 @@ def block_swap_preview(
         # The fallback is only for the short F1/F2 integration window.
         plan_kwargs.pop("plan_slack_mib", None)
         plan = OffloadPlan(**plan_kwargs)
-    budget = plan_model_folder(
-        family,
-        variant_key,
-        resolve_model_dir(variant_key),
-        plan,
-        hint,
-        free_vram_bytes=free_bytes,
-        total_vram_bytes=total_bytes,
-        ram_available_bytes=ram_available,
-    )
+    memory = {
+        "free_vram_bytes": free_bytes,
+        "total_vram_bytes": total_bytes,
+        "ram_available_bytes": ram_available,
+    }
+    precision_text = ""
+    if bundle is not None:
+        chosen, budget, _ = plan_bundle(bundle, str(precision or "auto"), plan, hint, family=family, **memory)
+        precision_text = f"loads in {PRECISION_LABELS.get(chosen, chosen)}"
+    else:
+        folder = custom.path if custom is not None else resolve_model_dir(variant_key)
+        budget = plan_model_folder(family, variant_key, folder, plan, hint, **memory)
 
     resident = int(budget.resident_layers)
     swapped = int(budget.swapped_layers)
@@ -1538,6 +1617,8 @@ def block_swap_preview(
         f"expected peak {budget.expected_peak_bytes / _GIB:.1f} of {budget.free_vram_bytes / _GIB:.1f} GiB free",
         f"reserve {reserve:.1f} GB",
     ]
+    if precision_text:
+        parts.insert(1, precision_text)
     if budget.stage_towers:
         parts.append("audio/vision towers staged on CPU between prefills")
     line = " · ".join(parts) + f". <span class='vc-help'>Basis: {html.escape(basis)}.</span>"
@@ -1548,7 +1629,7 @@ def block_swap_preview(
             "<br><span class='vc-help'>Swapped layers stream from RAM on every token, so decode speed "
             "falls as the swapped count rises.</span>"
         )
-    if loaded_variant == variant_key and loaded_summary:
+    if loaded_variant == variant_key and loaded_summary and custom is None:
         loaded_text = _loaded_plan_text(loaded_summary)
         if loaded_text:
             line += (
@@ -1998,28 +2079,74 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
                                 description="Show model variants that exceed the active VRAM tier.", kind="bool",
                             )
                             quant_info = gr.Markdown(_quant_line(_INITIAL_VARIANT))
+                            ensure_custom_root()
+                            extra_models_folder = str(load_app_settings().get("custom_models_dir") or "")
+                            custom_choices, custom_summary = custom_model_choices(extra_models_folder)
+                            with gr.Column(elem_id="vc_custom_model"):
+                                with gr.Row():
+                                    custom_model = gr.Dropdown(
+                                        choices=custom_choices,
+                                        value="",
+                                        label="Your own model",
+                                        info=(
+                                            "Models found in your custom folder: fine-tuned, abliterated, or other "
+                                            "vision-language models as safetensors or GGUF."
+                                        ),
+                                        # A path typed below or stored in a preset may lie outside the scanned folders.
+                                        allow_custom_value=True,
+                                        scale=3,
+                                        elem_id="vc_custom_model_picker",
+                                    )
+                                    custom_precision = gr.Dropdown(
+                                        choices=_CUSTOM_PRECISION_CHOICES,
+                                        value="auto",
+                                        label="Precision for your model",
+                                        info="Safetensors models are converted while loading. Lower precision needs less VRAM; GGUF files keep their own.",
+                                        scale=2,
+                                        elem_id="vc_custom_model_precision",
+                                    )
+                                    controls["custom_model_precision"] = ctx.reg(
+                                        "custom_model_precision", custom_precision, "auto", section="model",
+                                        description="Precision a custom safetensors vision model is loaded in.",
+                                        choices=[value for _, value in _CUSTOM_PRECISION_CHOICES], kind="str",
+                                    )
+                                with gr.Row():
+                                    custom_scan = action_button("🔄 Scan again", "olive")
+                                    custom_open = action_button("📂 Open custom models folder", "plum")
+                                custom_summary_line = gr.Markdown(
+                                    custom_summary, elem_classes=["vc-status"], elem_id="vc_custom_model_summary"
+                                )
+                                override_status = gr.Markdown(
+                                    override_status_html("", "", "", "", _INITIAL_VARIANT, "none"),
+                                    elem_classes=["vc-status"],
+                                    elem_id="vc_override_status",
+                                )
                             with gr.Accordion(
-                                "Override model loading (experimental)",
+                                "Your own model: extra folder, exact paths, and audio model",
                                 open=False,
                                 elem_id="vc_model_override",
                             ):
                                 gr.Markdown(
-                                    "Load custom checkpoints instead of the registered files of the selected variant. "
-                                    "Leave a field empty to use the regular model. The selected Model variant still "
-                                    "provides the prompts, media limits, and generation controls; the backend follows "
-                                    "the file you point at: a .gguf file or a folder with one runs through llama.cpp "
-                                    "(any llama.cpp multimodal GGUF, for example a Q2/Q3 or abliterated Qwen3-Omni "
-                                    "conversion, or Qwen2.5-VL, with a Qwen3-Omni variant selected as the base), and a "
-                                    "Transformers folder (config.json + safetensors) must belong to the same family as "
-                                    "the selected variant. Nothing is downloaded for an override.",
+                                    "Picking a model in the list above fills the first path for you. The Model variant "
+                                    "keeps providing the prompts, media limits, and generation controls. Accepted: a "
+                                    "Transformers folder (config.json + safetensors), a single .safetensors file of a "
+                                    "Qwen3-VL or Qwen2.5-VL model, or a .gguf file with its mmproj file beside it. "
+                                    "Nothing is downloaded for your own models.",
                                     elem_classes=["vc-help"],
+                                )
+                                custom_extra_folder = gr.Textbox(
+                                    value=extra_models_folder,
+                                    label="Extra folder to scan (optional)",
+                                    placeholder=r"Example: D:\ComfyUI\models\text_encoders",
+                                    info="Your models can stay where they are. Press Enter to save the folder and scan it.",
+                                    elem_id="vc_custom_models_dir",
                                 )
                                 override_video_model_path = gr.Textbox(
                                     value="",
-                                    label="Video / main caption model override",
+                                    label="Path of your video / image caption model",
                                     placeholder=r"Empty = regular model. Example: D:\models\Qwen3-Omni-30B-A3B-Instruct-Q3_K_M.gguf",
                                     info=(
-                                        "Path to a .gguf file, a folder containing it, or a Transformers checkpoint folder. "
+                                        "Path to a model folder, a .safetensors file, or a .gguf file. "
                                         "Used whenever the selected caption model would be loaded (Caption, Processing "
                                         "Pipeline, Chat, and Caption Editor regeneration)."
                                     ),
@@ -2028,14 +2155,14 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
                                 controls["override_video_model_path"] = ctx.reg(
                                     "override_video_model_path", override_video_model_path, "", section="model",
                                     description=(
-                                        "Custom checkpoint (GGUF file/folder or Transformers folder) that replaces the "
+                                        "Custom model (GGUF, safetensors file, or Transformers folder) that replaces the "
                                         "selected variant's files; empty uses the registered model."
                                     ),
                                     kind="str",
                                 )
                                 override_video_mmproj_path = gr.Textbox(
                                     value="",
-                                    label="mmproj file for the video / main override (optional)",
+                                    label="mmproj file for that GGUF model (optional)",
                                     placeholder=r"Empty = auto-detect an mmproj*.gguf beside the model",
                                     info=(
                                         "Multimodal projector for a GGUF override. Empty picks the mmproj file stored "
@@ -2050,7 +2177,7 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
                                 )
                                 override_audio_model_path = gr.Textbox(
                                     value="",
-                                    label="Audio caption model override",
+                                    label="Path of your audio caption model",
                                     placeholder=r"Empty = regular audio model. Example: D:\models\my-whisper-ct2  or  D:\models\Captioner-Q3_K_M.gguf",
                                     info=(
                                         "Replaces the model that produces audio captions (Processing Pipeline → 8): a "
@@ -2070,7 +2197,7 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
                                 )
                                 override_audio_mmproj_path = gr.Textbox(
                                     value="",
-                                    label="mmproj file for the audio override (optional)",
+                                    label="mmproj file for the audio GGUF model (optional)",
                                     placeholder=r"Empty = auto-detect an mmproj*.gguf beside the model",
                                     info="Multimodal projector for a Captioner GGUF override; empty auto-detects one beside the model.",
                                     elem_id="vc_override_audio_mmproj_path",
@@ -2079,11 +2206,6 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
                                     "override_audio_mmproj_path", override_audio_mmproj_path, "", section="model",
                                     description="Optional mmproj .gguf for the audio GGUF override; empty auto-detects one beside the model.",
                                     kind="str",
-                                )
-                                override_status = gr.Markdown(
-                                    override_status_html("", "", "", "", _INITIAL_VARIANT, "none"),
-                                    elem_classes=["vc-status"],
-                                    elem_id="vc_override_status",
                                 )
                             with gr.Row():
                                 vram_choices = [(f"Auto ({gpu_total:.0f} GB detected)" if gpu_total else "Auto", "auto")]
@@ -4660,6 +4782,85 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
             value=selected_variant,
         )
 
+    def rescan_custom_models(folder: Any, selected: Any) -> tuple[Any, str]:
+        choices, summary = custom_model_choices(folder, selected)
+        return gr.update(choices=choices, value=str(selected or "")), summary
+
+    def save_extra_folder(folder: Any, selected: Any) -> tuple[Any, str]:
+        text = str(folder or "").strip().strip("\"'")
+        if text and not Path(text).expanduser().is_dir():
+            return gr.skip(), f"<span class='vc-err'>✗ This folder does not exist: {html.escape(text)}</span>"
+        try:
+            remember_app_setting("custom_models_dir", text)
+        except OSError as exc:
+            ctx.app_log.warn(f"Could not save the extra model folder: {exc}", scope="models")
+        return rescan_custom_models(text, selected)
+
+    def pick_custom_model(
+        path: Any,
+        variant_key: str,
+        selected_gpu: int,
+        show_all: bool,
+        preset_id: Any = "",
+        system_text: Any = "",
+        user_text: Any = "",
+        tracked: Any = None,
+        *variables: Any,
+    ) -> tuple[Any, ...]:
+        """Point the job at the picked model and select a variant and prompt that suit it."""
+
+        chosen = str(path or "").strip()
+        base = base_variant_for(chosen, str(variant_key))
+        family = variant_to_family(base)
+        variant_update = gr.skip() if base == str(variant_key) else filter_variant_choices(base, selected_gpu, show_all)
+        hears = custom_model_hears_audio(chosen)
+        audio_update = _use_audio_update(MODEL_SPECS[family], hears)
+        prompt_update: tuple[Any, ...] = tuple(gr.skip() for _ in range(6))
+        written = dict(tracked or {})
+        untouched = (str(system_text or ""), str(user_text or "")) == (
+            str(written.get("system") or ""), str(written.get("user") or "")
+        )
+        replacement = custom_model_prompt(family, str(preset_id or ""), hears) if untouched else None
+        if replacement is not None:
+            system, user = (text or "" for text in render_prompt(replacement, _prompt_variables(variables)))
+            choices = _prompt_choices(family, "video" if not hears else "video_audio")
+            prompt_update = (
+                gr.update(choices=choices, value=replacement.id), replacement.id, _display(replacement.description),
+                system, user, {"system": system, "user": user},
+            )
+        return chosen, "", variant_update, gr.update(**audio_update), *prompt_update
+
+    def open_custom_folder() -> str:
+        ok, message = open_in_file_manager(ensure_custom_root())
+        return f"<span class='{'vc-ok' if ok else 'vc-err'}'>{html.escape(message)}</span>"
+
+    custom_quiet = {"queue": False, "show_progress": "hidden", "api_visibility": "private"}
+    # A typed path or a loaded preset is shown in the list as well.
+    override_video_model_path.change(
+        rescan_custom_models,
+        inputs=[custom_extra_folder, override_video_model_path],
+        outputs=[custom_model, custom_summary_line],
+        **custom_quiet,
+    )
+    custom_scan.click(
+        rescan_custom_models,
+        inputs=[custom_extra_folder, override_video_model_path],
+        outputs=[custom_model, custom_summary_line],
+        **custom_quiet,
+    )
+    custom_extra_folder.submit(
+        save_extra_folder,
+        inputs=[custom_extra_folder, override_video_model_path],
+        outputs=[custom_model, custom_summary_line],
+        **custom_quiet,
+    )
+    custom_open.click(open_custom_folder, outputs=custom_summary_line, **custom_quiet)
+    ctx.states["custom_model_handlers"] = {
+        "pick": pick_custom_model,
+        "rescan": rescan_custom_models,
+        "save_folder": save_extra_folder,
+    }
+
     show_all_variants.change(
         filter_variant_choices,
         inputs=[model_key, gpu_picker, show_all_variants],
@@ -5026,6 +5227,20 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
             return description, system, user, tracked, *[gr.skip() for _ in range(6)]
 
     ctx.states["caption_prompt_select_handler"] = select_prompt
+    custom_model.input(
+        pick_custom_model,
+        inputs=[
+            custom_model, model_key, gpu_picker, show_all_variants,
+            prompt_preset, system_prompt, user_prompt, prompt_auto_state, *variable_components,
+        ],
+        # The validated-preset state is written too: the prompt sync that follows the audio
+        # toggle reads it and would otherwise bring the previous task back.
+        outputs=[
+            override_video_model_path, override_video_mmproj_path, model_key, use_audio,
+            prompt_preset, valid_prompt_preset_state, prompt_description, system_prompt, user_prompt, prompt_auto_state,
+        ],
+        **custom_quiet,
+    )
     user_pick(
         prompt_preset,
         picked_prompt,
@@ -5402,6 +5617,8 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
         context_tokens,
         media.duration_state,
         media.modality_state,
+        override_video_model_path,
+        custom_precision,
     ]
 
     def refresh_block_swap(
@@ -5421,6 +5638,8 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
         context_value: Any,
         duration: Any,
         modality: Any,
+        override_path: Any = "",
+        precision: Any = "auto",
     ) -> tuple[Any, str]:
         """Show what the block-swap controls resolve to and keep the slider in step."""
 
@@ -5445,6 +5664,8 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
                 duration=duration,
                 modality=modality,
                 pong=pong,
+                override_path=override_path,
+                precision=precision,
             )
             return gr.update(**slider), note
         except Exception as exc:
@@ -6241,7 +6462,7 @@ def wire(ctx: "UiContext") -> None:
             # input resolution, worker start, or model download can happen.
             message = " ".join(override_problems)
             yield (
-                render_progress_html(0, "Model override", message),
+                render_progress_html(0, "Your own model", message),
                 f"<span class='vc-err'>{html.escape(message)}</span>",
                 "**ETA:** —",
                 "**Speed:** — · **Context:** —",
@@ -6323,6 +6544,10 @@ def wire(ctx: "UiContext") -> None:
                 return
             items = [InputItem(path="", kind="text", text_prompt_only=True, text=str(settings.get("user_prompt") or ""))]
 
+        if not custom_model_hears_audio(
+            settings.get("override_video_model_path"), settings.get("override_video_mmproj_path")
+        ):
+            settings["use_audio_in_video"] = False
         prompt_modality = (
             "text"
             if items[0].text_prompt_only

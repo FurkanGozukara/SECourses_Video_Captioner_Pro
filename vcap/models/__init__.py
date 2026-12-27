@@ -22,6 +22,10 @@ from .registry import MODEL_SPECS
 def captioner_for_loaded(loaded: Any) -> BaseCaptioner:
     """Create the correct family wrapper for a loaded model."""
 
+    if (getattr(loaded, "override", None) or {}).get("kind") == "vlm":
+        from .vision_captioner import VisionCaptioner
+
+        return VisionCaptioner(loaded)
     family = loaded.spec.family
     if family == "timechat":
         from .timechat import TimeChatCaptioner

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
+import torch  # noqa: F401  (adds the CUDA libraries that CTranslate2 needs)
 from faster_whisper.vad import VadOptions
 
 from vcap.whisper.engine import TranscriptSegment, TranscriptWord

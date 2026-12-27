@@ -325,6 +325,8 @@ class ModelChoice:
     faster-whisper CTranslate2 folder that replaces the Whisper speech model.
     The mmproj fields are optional multimodal projectors for GGUF overrides;
     empty auto-detects an ``mmproj`` file beside the model.
+    ``override_precision`` (auto, bf16, int8, int4) applies to custom
+    vision-language weights, which are converted while they load.
     """
 
     variant_key: str = "qwen3_omni_instruct_int4"
@@ -335,6 +337,7 @@ class ModelChoice:
     override_mmproj_path: str = ""
     override_audio_model_path: str = ""
     override_audio_mmproj_path: str = ""
+    override_precision: str = "auto"
 
     def __post_init__(self) -> None:
         for name in (
@@ -894,10 +897,12 @@ class JobSpec:
             # selected family's layer count (the loader caps the count again).
             layer_count = 48
             try:
-                from vcap.models.offload import block_swap_to_gpu_layers, family_layer_count
-                from vcap.models.registry import variant_to_family
+                from vcap.models.offload import block_swap_to_gpu_layers
+                from vcap.models.overrides import decoder_layer_count
 
-                layer_count = family_layer_count(variant_to_family(variant_key))
+                layer_count = decoder_layer_count(
+                    variant_key, _setting(source, "override_video_model_path", "override_model_path", default="")
+                )
             except (KeyError, ValueError):
                 from vcap.models.offload import block_swap_to_gpu_layers
             raw_gpu_layers = block_swap_to_gpu_layers(
@@ -929,6 +934,9 @@ class JobSpec:
             ),
             override_audio_mmproj_path=_override_path(
                 _setting(source, "override_audio_mmproj_path", default="")
+            ),
+            override_precision=str(
+                _setting(source, "custom_model_precision", "override_precision", default="auto") or "auto"
             ),
             offload=OffloadSpec(
                 gpu_layers=gpu_layers,

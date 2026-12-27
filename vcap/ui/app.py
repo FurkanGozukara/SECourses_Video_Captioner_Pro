@@ -223,7 +223,7 @@ def build_app() -> gr.Blocks:
             )
 
         preset_bar(context)
-        with gr.Tabs(selected="caption", elem_id="vc-main-tabs") as main_tabs:
+        with gr.Tabs(selected="caption", elem_id="vc-main-tabs", overflow_behavior="wrap") as main_tabs:
             context.states["main_tabs"] = main_tabs
             # Renders both "🎬 Caption" and its sibling "🎞️ Processing Pipeline".
             caption_tab.build(context)

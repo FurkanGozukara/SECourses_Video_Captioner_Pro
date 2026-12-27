@@ -91,7 +91,7 @@ def model_chat_support(
                 "blocked",
                 f"<span class='vc-err'><strong>{name}</strong> — the custom model override cannot be used: "
                 f"{html.escape(str(info['text']))} Fix or clear it under Caption → Model → "
-                "Override model loading (experimental).</span>",
+                "Your own model.</span>",
             )
         override = info.get("override")
     suffix = ""
@@ -101,6 +101,13 @@ def model_chat_support(
             f"({html.escape(override.kind_label)})"
         )
     if family in {"qwen3_omni_instruct", "qwen3_omni_thinking"}:
+        if override is not None and override.kind == "vlm":
+            return (
+                "multi",
+                f"<span class='vc-ok'><strong>{html.escape(override.name)}</strong> "
+                f"({html.escape(override.title or override.kind_label)}) — multi-turn chat with video, image, and "
+                "text. This model cannot listen to audio.</span>",
+            )
         if override is not None and override.kind == "gguf":
             if override.mmproj is None:
                 return (

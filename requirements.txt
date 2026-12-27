@@ -29,7 +29,7 @@ triton<3.8; sys_platform == 'linux'
 triton-windows<3.8; sys_platform == 'win32'
 
 hf_xet>=1.6.0
-gradio==6.26.0
+gradio==6.34.0
 
 transformers>=5.21.0
 accelerate
@@ -49,6 +49,7 @@ requests
 gguf
 einops
 sentencepiece
+num2words
 tiktoken
 protobuf
 imageio

@@ -116,7 +116,11 @@ def _record_generation_memory(
             if observed > 0:
                 from .offload import record_observed_activation_bytes
 
-                record_observed_activation_bytes(loaded.variant.key, observed, planned_bytes=planned)
+                record_observed_activation_bytes(
+                    getattr(loaded, "activation_key", "") or loaded.variant.key,
+                    observed,
+                    planned_bytes=planned,
+                )
     except Exception:
         pass
 
@@ -586,6 +590,21 @@ class OmniCaptionerBase(BaseCaptioner):
             kwargs.pop("cap_pixels_per_frame", None)
             return processor(**kwargs)
 
+    def _apply_template(self, conversation: list[dict[str, Any]], **template_kwargs: Any) -> str:
+        """Render a conversation with the loaded model's chat template."""
+
+        return self.loaded.processor.apply_chat_template(
+            conversation,
+            add_generation_prompt=True,
+            tokenize=False,
+            **template_kwargs,
+        )
+
+    def _generate_extras(self, prepared: _Prepared) -> dict[str, Any]:
+        """Return family-specific keyword arguments for ``model.generate``."""
+
+        return {"use_audio_in_video": prepared.use_audio_in_video}
+
     def _stopping(self, prompt_tokens: int, callbacks: Callbacks, started: float) -> tuple[Any, Any]:
         import torch
         from transformers import StoppingCriteria, StoppingCriteriaList
@@ -665,12 +684,7 @@ class OmniCaptionerBase(BaseCaptioner):
         if self.thinking_mode:
             template_kwargs["enable_thinking"] = bool(gen.enable_thinking)
         processor = self.loaded.processor
-        rendered = processor.apply_chat_template(
-            conversation,
-            add_generation_prompt=True,
-            tokenize=False,
-            **template_kwargs,
-        )
+        rendered = self._apply_template(conversation, **template_kwargs)
         tokenizer = getattr(processor, "tokenizer", processor)
         try:
             encoded = tokenizer(rendered, add_special_tokens=False)
@@ -726,7 +740,7 @@ class OmniCaptionerBase(BaseCaptioner):
                     _seed_torch(torch, seed)
                     shared["output"] = self.loaded.model.generate(
                         **inputs,
-                        use_audio_in_video=prepared.use_audio_in_video,
+                        **self._generate_extras(prepared),
                         streamer=streamer,
                         **generation,
                     )
@@ -1071,12 +1085,7 @@ class OmniCaptionerBase(BaseCaptioner):
         system, user, preset = self._prompt(prompt, prepared, cb)
         conversation, template_kwargs = self._conversation(prepared, system, user, gen)
         processor = self.loaded.processor
-        rendered = processor.apply_chat_template(
-            conversation,
-            add_generation_prompt=True,
-            tokenize=False,
-            **template_kwargs,
-        )
+        rendered = self._apply_template(conversation, **template_kwargs)
         _callback(cb.progress, "Preprocessing model inputs")
         inputs = self._processor_inputs(prepared, rendered, pre)
 
@@ -1136,7 +1145,7 @@ class OmniCaptionerBase(BaseCaptioner):
                     _seed_torch(torch, actual_seed)
                     output = model.generate(
                         **inputs,
-                        use_audio_in_video=prepared.use_audio_in_video,
+                        **self._generate_extras(prepared),
                         **generation,
                     )
             except Exception as exc:
@@ -1160,7 +1169,7 @@ class OmniCaptionerBase(BaseCaptioner):
                     _seed_torch(torch, actual_seed)
                     output = model.generate(
                         **inputs,
-                        use_audio_in_video=prepared.use_audio_in_video,
+                        **self._generate_extras(prepared),
                         **generation,
                     )
         finally:

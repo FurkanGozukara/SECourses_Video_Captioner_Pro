@@ -111,6 +111,7 @@ def _main_override(model: ModelChoice, *, role: str = "main") -> ModelOverride |
         model.override_model_path,
         model.override_mmproj_path,
         role=role,
+        precision=model.override_precision,
     )
 
 
@@ -140,9 +141,36 @@ def _sound_caption_model_choice(spec: JobSpec, captioner_variant: str) -> ModelC
 
 
 def _same_model_choice(left: ModelChoice, right: ModelChoice) -> bool:
-    return left.variant_key == right.variant_key and override_identity(
-        left.override_model_path, left.override_mmproj_path
-    ) == override_identity(right.override_model_path, right.override_mmproj_path)
+    return (
+        left.variant_key == right.variant_key
+        and left.override_precision == right.override_precision
+        and override_identity(left.override_model_path, left.override_mmproj_path)
+        == override_identity(right.override_model_path, right.override_mmproj_path)
+    )
+
+
+def _is_deaf(spec: JobSpec) -> bool:
+    """Return whether the job's custom main model has no audio encoder."""
+
+    if not spec.model.override_model_path:
+        return False
+    try:
+        override = _main_override(spec.model)
+    except (KeyError, ValueError):
+        return False  # Reported by the validation of the job.
+    return override is not None and not override.hears_audio
+
+
+def _without_unheard_audio(spec: JobSpec) -> JobSpec:
+    """Switch video sound off for a custom model that has no audio encoder.
+
+    Prompts then come from the visual presets, so a vision model is never asked
+    to describe speech or music it did not receive.
+    """
+
+    if not spec.preprocess.use_audio_in_video or not _is_deaf(spec):
+        return spec
+    return replace(spec, preprocess=replace(spec.preprocess, use_audio_in_video=False))
 
 
 def _validate_job_overrides(spec: JobSpec, *, loads_main_model: bool) -> list[str]:
@@ -157,6 +185,8 @@ def _validate_job_overrides(spec: JobSpec, *, loads_main_model: bool) -> list[st
         override = _main_override(spec.model)
         if override is not None:
             notes.append(f"Main caption model override: {override.label}")
+            if not override.hears_audio:
+                notes.append("This model only sees images and video frames; the sound of a video is not used.")
             notes.extend(override.notes)
     if spec.model.override_audio_model_path:
         from vcap.models.overrides import classify_model_path
@@ -2093,6 +2123,7 @@ def _model_prompt(
     if preset_id and model_family and modality:
         try:
             from vcap.prompts.presets import (
+                VISUAL_VIDEO_PRESET_ID,
                 default_preset_for,
                 get_preset,
                 render_prompt,
@@ -2112,6 +2143,9 @@ def _model_prompt(
             )
             if not compatible:
                 replacement = default_preset_for(model_family, modality)
+                visual = get_preset(VISUAL_VIDEO_PRESET_ID)
+                if modality == "video" and model_family in visual.applies_to_models and _is_deaf(spec):
+                    replacement = visual
                 rendered_selected = render_prompt(selected, spec.prompt.variables)
                 rendered_replacement = render_prompt(replacement, spec.prompt.variables)
                 # UI prompt fields contain the selected preset's rendered text. Preserve a
@@ -4085,7 +4119,7 @@ def _run_job_local(spec: JobSpec, sinks: ProgressSink | None, cancel: CancelToke
             for note in _validate_job_overrides(spec, loads_main_model=not existing_only_mode):
                 emitter.log(note, scope="models")
         except (ValueError, KeyError) as exc:
-            emitter.log(f"Model override: {exc}", "error", "models")
+            emitter.log(f"Your own model: {exc}", "error", "models")
         if spec.post.txt_only:
             emitter.log(
                 "Save only .txt captions: each item or clip writes one <name>.txt; JSON, subtitle, JSONL, "
@@ -4697,6 +4731,7 @@ def run_job(
     if not isinstance(spec, JobSpec):
         spec = JobSpec.from_dict(spec)  # type: ignore[arg-type]
     token = cancel or CancelToken()
+    spec = _without_unheard_audio(spec)
     # Fail fast on a missing or incompatible custom checkpoint before any run
     # directory, worker, or model load exists.
     existing_only = bool(spec.audio_caption.enabled and spec.audio_caption.video_source == "existing")

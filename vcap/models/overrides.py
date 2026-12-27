@@ -8,9 +8,13 @@ itself:
 * a ``.gguf`` file, or a folder holding one, runs through the private
   ``llama-server`` (any llama.cpp multimodal GGUF, for example a Q2/Q3
   Qwen3-Omni conversion, an abliterated Qwen3-Omni, or Qwen2.5-VL);
-* a Transformers folder (``config.json`` + safetensors) loads through the
-  regular Transformers path and must match the selected family's
+* a Qwen-Omni Transformers folder (``config.json`` + safetensors) loads
+  through the regular Transformers path and must match the selected family's
   architecture;
+* any other vision-language model (a Transformers folder of a supported
+  architecture, or bare Qwen2.5-VL / Qwen3-VL safetensors weights as ComfyUI
+  uses them) loads through :mod:`vcap.models.vlm_loader` and is converted to
+  the requested precision while loading;
 * a CTranslate2 folder (``model.bin`` + ``config.json``) replaces the Whisper
   speech model and is therefore only meaningful as the audio override.
 
@@ -23,19 +27,24 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, Mapping
 
-OverrideKind = Literal["gguf", "transformers", "ctranslate2"]
+from . import vlm_files
+
+OverrideKind = Literal["gguf", "transformers", "vlm", "ctranslate2"]
 
 _GGUF_SHARD_RE = re.compile(r"^(?P<stem>.+)-(?P<index>\d{5})-of-(?P<total>\d{5})\.gguf$", re.IGNORECASE)
 _TRANSFORMERS_MODEL_TYPES: dict[str, frozenset[str]] = {
     "qwen2_5_omni_thinker": frozenset({"qwen2_5_omni", "qwen2_5_omni_thinker"}),
     "qwen3_omni_moe_thinker": frozenset({"qwen3_omni_moe", "qwen3_omni_moe_thinker"}),
 }
+_OMNI_MODEL_TYPES = frozenset().union(*_TRANSFORMERS_MODEL_TYPES.values())
 _KIND_LABELS = {
     "gguf": "GGUF (llama.cpp)",
     "transformers": "Transformers checkpoint",
+    "vlm": "Vision-language model",
     "ctranslate2": "Whisper CTranslate2 model",
 }
 
@@ -50,12 +59,25 @@ class ModelOverride:
     size_bytes: int = 0
     model_type: str = ""
     notes: tuple[str, ...] = ()
+    tail: Path | None = None
+    precision: str = "auto"
+    title: str = ""
+
+    @property
+    def hears_audio(self) -> bool:
+        """Whether the model can use sound; unknown GGUF projectors count as yes."""
+
+        if self.kind == "vlm":
+            return False
+        if self.kind == "gguf" and self.mmproj is not None:
+            return mmproj_hears_audio(self.mmproj)
+        return True
 
     @property
     def backend(self) -> str:
         if self.kind == "gguf":
             return "llamacpp"
-        if self.kind == "transformers":
+        if self.kind in {"transformers", "vlm"}:
             return "transformers"
         return "ctranslate2"
 
@@ -72,6 +94,8 @@ class ModelOverride:
         text = f"{self.name} ({self.kind_label}, {format_bytes(self.size_bytes)})"
         if self.kind == "gguf":
             text += f" + {self.mmproj.name}" if self.mmproj is not None else " without mmproj"
+        elif self.title:
+            text += f" [{self.title}]"
         elif self.model_type:
             text += f" [{self.model_type}]"
         return text
@@ -85,6 +109,7 @@ class ModelOverride:
     def to_dict(self) -> dict[str, Any]:
         return {
             "kind": self.kind,
+            "name": self.name,
             "backend": self.backend,
             "path": str(self.path),
             "mmproj": str(self.mmproj) if self.mmproj is not None else None,
@@ -92,7 +117,28 @@ class ModelOverride:
             "model_type": self.model_type,
             "label": self.label,
             "notes": list(self.notes),
+            "tail": str(self.tail) if self.tail is not None else None,
+            "precision": self.precision,
         }
+
+
+@lru_cache(maxsize=64)
+def _projector_audio_flag(path: str, mtime_ns: int) -> bool | None:
+    del mtime_ns
+    metadata = vlm_files.gguf_metadata(path)
+    if metadata.get("clip.has_audio_encoder") is not None:
+        return bool(metadata["clip.has_audio_encoder"])
+    return False if metadata.get("clip.has_vision_encoder") else None
+
+
+def mmproj_hears_audio(path: Path) -> bool:
+    """Read a llama.cpp projector's modalities; an unreadable file counts as able to hear."""
+
+    try:
+        flag = _projector_audio_flag(str(path), path.stat().st_mtime_ns)
+    except OSError:
+        return True
+    return True if flag is None else flag
 
 
 def format_bytes(value: int) -> str:
@@ -234,6 +280,22 @@ def _is_ctranslate2_folder(folder: Path) -> bool:
     return (folder / "model.bin").is_file() and (folder / "config.json").is_file()
 
 
+def _vlm_override(path: Path) -> ModelOverride:
+    from .custom_models import tail_folders
+
+    bundle = vlm_files.inspect_vlm(path, tail_folders=tail_folders())
+    return ModelOverride(
+        "vlm", path, None, bundle.size_bytes, bundle.model_type, bundle.notes, tail=bundle.tail, title=bundle.title
+    )
+
+
+def _is_omni_folder(folder: Path) -> bool:
+    """True for the app's own families; an undeclared type is left to the loader's check."""
+
+    model_type = _transformers_model_type(folder)
+    return not model_type or model_type in _OMNI_MODEL_TYPES
+
+
 def classify_model_path(raw: Any, mmproj_raw: Any = "") -> ModelOverride | None:
     """Inspect an override path and describe how it can be loaded.
 
@@ -259,8 +321,8 @@ def classify_model_path(raw: Any, mmproj_raw: Any = "") -> ModelOverride | None:
             return ModelOverride("gguf", path, mmproj, _file_size(path), "", tuple(notes))
         if suffix == ".safetensors":
             folder = path.parent
-            if not _has_transformers_weights(folder):
-                raise ValueError(f"{folder} has no config.json beside {path.name}; point at a complete checkpoint folder.")
+            if not _has_transformers_weights(folder) or not _is_omni_folder(folder):
+                return _vlm_override(path)
             return ModelOverride(
                 "transformers",
                 folder,
@@ -283,7 +345,7 @@ def classify_model_path(raw: Any, mmproj_raw: Any = "") -> ModelOverride | None:
         model = _pick_gguf_model(models, path)
         mmproj = _resolve_mmproj(model, mmproj_raw, notes)
         return ModelOverride("gguf", model, mmproj, _file_size(model), "", tuple(notes))
-    if _has_transformers_weights(path):
+    if _has_transformers_weights(path) and _is_omni_folder(path):
         return ModelOverride(
             "transformers",
             path,
@@ -294,6 +356,8 @@ def classify_model_path(raw: Any, mmproj_raw: Any = "") -> ModelOverride | None:
         )
     if _is_ctranslate2_folder(path):
         return ModelOverride("ctranslate2", path, None, _file_size(path / "model.bin"), "", tuple(notes))
+    if _safetensors_bytes(path):
+        return _vlm_override(path)
     raise ValueError(
         f"No model files were found in {path}: expected a .gguf file, config.json with safetensors weights, "
         "or a faster-whisper folder with model.bin and config.json."
@@ -309,12 +373,16 @@ def _family_spec(variant_key: str) -> tuple[str, Any]:
 
 def _check_family_compatibility(override: ModelOverride, variant_key: str, role: str) -> ModelOverride:
     family, spec = _family_spec(variant_key)
-    if override.kind == "gguf":
+    if override.kind in {"gguf", "vlm"}:
+        if override.kind == "vlm" and (role == "audio" or family == "qwen3_omni_captioner"):
+            raise ValueError(
+                f"{override.name} is a vision model and cannot listen to audio, so it cannot replace the audio "
+                "caption model."
+            )
         if not family.startswith("qwen3_omni_"):
             raise ValueError(
-                "GGUF overrides run through llama.cpp, which this application supports for the Qwen3-Omni "
-                f"families. Select a Qwen3-Omni Instruct, Thinking, or Captioner variant as the base model "
-                f"for {override.name} instead of {spec.label}."
+                f"{override.name} uses the prompts and limits of a Qwen3-Omni variant. Select a Qwen3-Omni Instruct "
+                f"or Thinking variant as the base model instead of {spec.label}."
             )
         return override
     if override.kind == "transformers":
@@ -343,6 +411,7 @@ def resolve_main_override(
     mmproj_raw: Any = "",
     *,
     role: str = "main",
+    precision: str = "auto",
 ) -> ModelOverride | None:
     """Validate a caption-model override against the variant it replaces.
 
@@ -353,7 +422,13 @@ def resolve_main_override(
     override = classify_model_path(raw, mmproj_raw)
     if override is None:
         return None
-    return _check_family_compatibility(override, variant_key, role)
+    override = _check_family_compatibility(override, variant_key, role)
+    return replace(override, precision=normalize_precision(precision)) if override.kind == "vlm" else override
+
+
+def normalize_precision(value: Any) -> str:
+    text = str(value or "auto").strip().casefold()
+    return text if text in vlm_files.PRECISIONS else "auto"
 
 
 def resolve_audio_override(captioner_variant_key: str, raw: Any, mmproj_raw: Any = "") -> ModelOverride | None:
@@ -406,6 +481,19 @@ def override_variant(base: Any, override: ModelOverride) -> Any:
             gguf_sha256=None,
             backend="llamacpp",
         )
+    if override.kind == "vlm":
+        return replace(
+            base,
+            label=override.title or override.name,
+            scheme=override.precision,
+            size_gb=override.size_bytes / 1_000_000_000,
+            folder_name=str(override.path),
+            gguf_files=None,
+            gguf_repo=None,
+            gguf_file_sizes=None,
+            gguf_sha256=None,
+            backend="transformers",
+        )
     if override.kind == "transformers":
         scheme = (
             "bf16"
@@ -425,6 +513,21 @@ def override_variant(base: Any, override: ModelOverride) -> Any:
             backend="transformers",
         )
     raise ValueError("Whisper CTranslate2 folders cannot replace a caption model variant")
+
+
+def decoder_layer_count(variant_key: str, raw: Any = "") -> int:
+    """Return the decoder-layer count of the model a job loads: the custom one, else the variant's."""
+
+    from .offload import family_layer_count
+    from .registry import variant_to_family
+
+    try:
+        override = classify_model_path(raw)
+    except ValueError:
+        override = None
+    if override is not None and override.kind == "vlm":
+        return vlm_files.inspect_vlm(override.path, tail=override.tail).layer_total
+    return family_layer_count(variant_to_family(str(variant_key)))
 
 
 def override_identity(raw: Any, mmproj_raw: Any = "") -> tuple[str, str]:
@@ -494,9 +597,9 @@ def override_settings_problems(settings: Mapping[str, Any]) -> list[str]:
             settings.get("override_video_mmproj_path", ""),
         )
     except ValueError as exc:
-        problems.append(f"Video / main model override: {exc}")
+        problems.append(f"Your own model: {exc}")
     except KeyError as exc:
-        problems.append(f"Video / main model override: {exc}")
+        problems.append(f"Your own model: {exc}")
     audio_raw = settings.get("override_audio_model_path", "")
     if str(audio_raw or "").strip():
         try:
@@ -512,7 +615,10 @@ __all__ = [
     "ModelOverride",
     "OverrideKind",
     "classify_model_path",
+    "decoder_layer_count",
     "describe_override",
+    "mmproj_hears_audio",
+    "normalize_precision",
     "format_bytes",
     "override_identity",
     "override_settings_problems",
