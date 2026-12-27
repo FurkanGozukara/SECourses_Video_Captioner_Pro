@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import inspect
 import math
 from pathlib import Path
 import queue
@@ -316,6 +317,8 @@ class _Prepared:
     def __init__(self) -> None:
         self.content: list[dict[str, Any]] = []
         self.audio: list[np.ndarray] = []
+        # For every audio input the index of the video it belongs to; None for a separate audio file.
+        self.audio_videos: list[int | None] = []
         self.images: list[Image.Image] = []
         self.videos: list[np.ndarray] = []
         self.text_parts: list[str] = []
@@ -323,6 +326,20 @@ class _Prepared:
         self.video_infos: list[MediaInfo] = []
         self.warnings: list[str] = []
         self.use_audio_in_video = False
+
+
+def _takes_audio_slots(processor: Any) -> bool:
+    """Return whether the processor wants to know which audio input is the sound of which video.
+
+    Newer Transformers releases count every audio input against the prompt's audio
+    placeholders unless ``audio_from_video_indices`` assigns it to a video.
+    """
+
+    for kind in type(processor).__mro__:
+        call = vars(kind).get("__call__")
+        if call is not None and "audio_from_video_indices" in inspect.signature(call).parameters:
+            return True
+    return False
 
 
 class OmniCaptionerBase(BaseCaptioner):
@@ -466,6 +483,7 @@ class OmniCaptionerBase(BaseCaptioner):
                         prepared.warnings.append(warning)
                         get_log().warn(warning, scope="caption")
                     prepared.audio.append(samples)
+                    prepared.audio_videos.append(len(prepared.videos) - 1)
             elif part.type == "audio":
                 if part.path is None:
                     raise ValueError("Audio parts require a path")
@@ -477,6 +495,7 @@ class OmniCaptionerBase(BaseCaptioner):
                     get_log().warn(warning, scope="caption")
                 prepared.content.append({"type": "audio"})
                 prepared.audio.append(_read_model_audio(part.path, start, end))
+                prepared.audio_videos.append(None)
             elif part.type == "image":
                 if part.path is None:
                     raise ValueError("Image parts require a path")
@@ -569,6 +588,10 @@ class OmniCaptionerBase(BaseCaptioner):
             "padding": True,
             "use_audio_in_video": prepared.use_audio_in_video,
         }
+        if prepared.use_audio_in_video and _takes_audio_slots(processor):
+            del kwargs["use_audio_in_video"]
+            kwargs["load_audio_from_video"] = True
+            kwargs["audio_from_video_indices"] = list(prepared.audio_videos)
         if prepared.videos:
             fps = prepared.fps_values[0] if prepared.fps_values else pre.fps
             if any(abs(value - fps) > max(0.05, fps * 0.05) for value in prepared.fps_values[1:]):

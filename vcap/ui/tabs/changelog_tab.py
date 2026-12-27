@@ -28,6 +28,10 @@ CHANGELOG_ENTRIES: list[tuple[str, str, str]] = [
 - Vision models cannot hear. The app switches video sound off for them and selects the new **Dense video — visible content only** prompt.
 - An input longer than a model can read now stops with a clear message instead of producing nonsense.
 
+### Fixed
+
+- **Videos with sound failed on new installations** with `The total number of <|audio_pad|> tokens in the prompts should be the same as the number of audio inputs passed`. Current Transformers releases changed how the sound of a video is handed over; Qwen3-Omni, TimeChat, and AVoCaDO work again, and older releases still work too.
+
 ### Interface
 
 - Upgraded to Gradio 6.34: smoother streaming of long chat replies, large lists that load while you scroll, and Windows fixes for cached files being removed too early.

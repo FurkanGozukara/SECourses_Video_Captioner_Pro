@@ -260,12 +260,15 @@ def test_qwen3_omni_thinker_meta_buffers_are_all_rebuilt() -> None:
     with torch.device("meta"):
         model = Qwen3OmniMoeThinkerForConditionalGeneration(config)
     visual_path = thinker_layout(model).checkpoint_name("visual")
-    assert f"{visual_path}.rotary_pos_emb.inv_freq" in _meta_buffers(model)
+    # Transformers 5.27 renamed the vision tower's rotary_pos_emb to rotary_emb.
+    visual = model.get_submodule(visual_path)
+    leaf = "rotary_emb" if hasattr(visual, "rotary_emb") else "rotary_pos_emb"
+    assert f"{visual_path}.{leaf}.inv_freq" in _meta_buffers(model)
 
     convrot._materialize_meta_buffers(model, torch.device("cpu"))
 
     assert _meta_buffers(model) == [], f"transformers {transformers.__version__} left meta buffers"
-    rotary = model.get_submodule(visual_path).rotary_pos_emb
+    rotary = getattr(visual, leaf)
     if hasattr(rotary, "config"):
         fresh = type(rotary)(rotary.config)
     else:
