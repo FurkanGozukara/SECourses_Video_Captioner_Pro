@@ -416,6 +416,10 @@ Choose the tier at or below the GPU's physical VRAM and close other GPU-heavy pr
 
 TimeChat requires an audio timeline, so the app supplies a duration-matched silent waveform when the source has no audio track. AVoCaDO and Qwen3-Omni fall back to visual-only processing and report a warning. This is separate from the optional quality rule that can reject mostly silent clips.
 
+### A caption repeats itself or runs very long
+
+The default settings always pick the most likely next word, and on some short clips the model can then circle around the same sentence until it reaches the token limit. Set **Repetition penalty** to `1.05` under **Caption options > Generation**, or lower **Maximum new tokens** there, and caption the clip again.
+
 ### Interrupted model download
 
 Run `Windows_Download_Models_and_or_Resume.bat` again, or retry the model in the app. The downloader keeps range state, validates published sizes/digests, and does not treat a `.part` file as a ready model.
