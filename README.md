@@ -80,6 +80,16 @@ Local, dataset-focused audiovisual captioning and media preparation for NVIDIA G
 
 ## Features
 
+### New in 2.3
+
+Paste a path or click the adjacent icon in a local Windows or Linux session. Choose batch destinations, select local ZIP archives, attach Chat files, browse for captions and saved runs, and choose the folders used by Dataset & Export and Global Settings. When saving a new TOML, select the parent folder and edit the filename. Sub-split excludes its own output tree on repeat runs.
+
+The picker shows the computer running the application. If your footage is on your laptop and the app runs on a remote machine, upload it or first copy it to that machine. A shared session hides the picker by default. For a private local Linux session launch `python secourses_app.py` from the activated environment and open its loopback address.
+
+To get the updated launcher and downloader, extract the latest ZIP into the original installer folder, then run the update script. Preserve the application subfolder. Local edits to tracked files stop the update so you can save your changes. When switching Python versions on Windows, the installer keeps the previous environment under the application's temp folder. The launcher and downloader use the saved Models directory unless an explicit override takes precedence.
+
+### Workflow overview
+
 - Use TimeChat for audiovisual video, AVoCaDO for visual or audiovisual video, Qwen3-Omni Instruct or Thinking for video, audio, images, and text, and the prompt-free Qwen3-Omni Captioner for one audio file up to 30 seconds.
 - Run single inputs or recursive mixed-media folders through the same pipeline, mirror batch subfolders, skip completed files, continue after per-item failures, and write versioned metadata plus compact batch summaries.
 - Transcribe video or audio with faster-whisper in the dedicated Transcribe tab, stream timestamped segments, export SRT/VTT/TXT/LRC/TSV/JSON, or run Whisper before captioning and inject clip-local speech through `{{TRANSCRIPT}}`.

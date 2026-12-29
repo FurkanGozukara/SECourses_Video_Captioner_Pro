@@ -1,4 +1,16 @@
-cd /workspace
+#!/usr/bin/env bash
+# Run beside the extracted files, even when invoked from a different directory.
+cd -- "$(dirname -- "$0")" || exit 1
+if [[ ! -f video_caption_requirements.txt ]]; then
+    echo "Extract all installer files into the same directory first."
+    exit 1
+fi
+APP_DIR=SECourses_Video_Captioner_Pro
+REPO=https://github.com/FurkanGozukara/SECourses_Video_Captioner_Pro
+if [[ -L "$APP_DIR" || ( -e "$APP_DIR" && ! -d "$APP_DIR/.git" ) ]]; then
+    echo "An unrelated folder already exists here. Extract the ZIP to a new folder."
+    exit 1
+fi
 
 export UV_SKIP_WHEEL_FILENAME_CHECK=1
 export UV_LINK_MODE=copy
@@ -14,7 +26,8 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 echo "Ensuring Git, xz, CMake, build tools, and libcurl are installed..."
-if ! command -v git >/dev/null 2>&1 \
+if ! command -v curl >/dev/null 2>&1 \
+    || ! command -v git >/dev/null 2>&1 \
     || ! command -v xz >/dev/null 2>&1 \
     || ! command -v cmake >/dev/null 2>&1 \
     || ! command -v c++ >/dev/null 2>&1 \
@@ -26,15 +39,35 @@ if ! command -v git >/dev/null 2>&1 \
     fi
 
     if ! "${SUDO[@]}" apt-get update \
-        || ! "${SUDO[@]}" apt-get install -y xz-utils git cmake build-essential libcurl4-openssl-dev; then
+        || ! "${SUDO[@]}" apt-get install -y curl xz-utils git cmake build-essential libcurl4-openssl-dev; then
         echo "Failed to install Git, FFmpeg, and llama.cpp build tools. Exiting..."
         exit 1
     fi
 fi
 
+if [[ -d "$APP_DIR" ]]; then
+    origin="$(git -C "$APP_DIR" remote get-url origin)" || exit 1
+    if [[ ( "$origin" != "$REPO" && "$origin" != "$REPO.git" ) || "$(git -C "$APP_DIR" branch --show-current)" != main ]]; then
+        echo "Expected the original main checkout. Extract the ZIP to a new folder."
+        exit 1
+    fi
+    if ! git -C "$APP_DIR" diff --quiet HEAD --; then
+        echo "Save or commit local edits before updating. Your files have been kept."
+        exit 1
+    fi
+    git -C "$APP_DIR" pull --quiet --ff-only origin main || exit 1
+else
+    git clone --quiet --branch main "$REPO" "$APP_DIR" || exit 1
+fi
+cd -- "$APP_DIR" || exit 1
+if [[ -L venv ]]; then
+    echo "The environment is a symbolic link. Choose a new installation folder."
+    exit 1
+fi
+
 FFMPEG_URL="https://huggingface.co/MonsterMMORPG/Wan_GGUF/resolve/main/ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz"
 echo "Installing FFmpeg n9.0 as the system default..."
-FFMPEG_TMP="$(mktemp -d)"
+FFMPEG_TMP="$(mktemp -d)" || exit 1
 if ! curl -fL -o "$FFMPEG_TMP/ffmpeg.tar.xz" "$FFMPEG_URL" \
     || ! tar -xJf "$FFMPEG_TMP/ffmpeg.tar.xz" -C "$FFMPEG_TMP" \
     || ! "${SUDO[@]}" install -m 755 "$FFMPEG_TMP"/ffmpeg-*/bin/ffmpeg "$FFMPEG_TMP"/ffmpeg-*/bin/ffprobe /usr/local/bin/ \
@@ -59,14 +92,6 @@ fi
 echo "Using $(git --version)"
 echo "Using $(ffmpeg -version | head -n 1)"
 echo "Using $(cmake --version | head -n 1)"
-
-git clone https://github.com/FurkanGozukara/SECourses_Video_Captioner_Pro
-
-cd SECourses_Video_Captioner_Pro
-
-git reset --hard
-
-git pull
 
 echo "Provisioning the latest stable Python 3.12 with uv..."
 
@@ -114,10 +139,7 @@ if [ -x "$VENV_PYTHON" ] && [ "$("$VENV_PYTHON" -c "$PYTHON_VERSION_CMD" 2>/dev/
     echo "Reusing existing Python $PYTHON_FULL_VERSION virtual environment."
 else
     if [ -e "$VENV_DIR" ]; then
-        echo "Existing virtual environment is not on Python $PYTHON_FULL_VERSION; recreating it..."
-        rm -rf "$VENV_DIR"
-    else
-        echo "No existing virtual environment was found; creating one..."
+        "$TARGET_PYTHON" -c 'import pathlib, time; src = pathlib.Path("venv"); dest = pathlib.Path("temp") / ("venv_previous_" + str(time.time_ns())); dest.parent.mkdir(exist_ok=True); src.rename(dest); print("Previous environment saved in", dest)' || exit 1
     fi
 
     if ! uv venv --python "$TARGET_PYTHON" --seed "$VENV_DIR"; then
@@ -131,21 +153,20 @@ if [ ! -x "$VENV_PYTHON" ]; then
     exit 1
 fi
 
-source "$VENV_DIR/bin/activate"
+source "$VENV_DIR/bin/activate" || exit 1
 
-python -m pip install --upgrade pip
+python -m pip install --upgrade pip || exit 1
 
-python -m pip install uv
+python -m pip install uv || exit 1
 
-
-cd ..
+cd .. || exit 1
 
 if ! uv pip install -r video_caption_requirements.txt; then
     echo "Failed to install application requirements. Exiting..."
     exit 1
 fi
 
-cd SECourses_Video_Captioner_Pro
+cd -- "$APP_DIR" || exit 1
 
 python -m vcap.core.cuda_runtime --repair || exit 1
 
@@ -153,8 +174,4 @@ python -m vcap.models.llamacpp_install --build-if-needed || echo "WARNING: llama
 
 echo "Models will be downloaded individually when first selected in the app."
 
-echo .
-echo .
-echo .
-echo .
-echo SECourses Video Captioner Pro installed check out all messages and save them before close to verify any errors or not later
+echo "Installation complete. Use the included instructions to start Video Captioner Pro."

@@ -2756,7 +2756,20 @@ def model_status(key: str, files: Sequence[Tuple[RemoteFile, str]], target_root:
 
 
 def _resolve_target_root(value: Optional[str]) -> Path:
-    raw = value or os.environ.get("VCAP_MODELS_DIR") or str(DEFAULT_MODELS_DIR)
+    """Follow the app's saved model folder unless the caller overrides it."""
+    explicit = (value or "").strip() or os.environ.get("VCAP_MODELS_DIR", "").strip()
+    if (PROJECT_DIR / "vcap").is_dir():
+        if str(PROJECT_DIR) not in sys.path:
+            sys.path.insert(0, str(PROJECT_DIR))
+        from vcap.core.app_settings import load_app_settings
+        from vcap.core.paths import normalize_path
+
+        saved = {} if explicit else load_app_settings(PROJECT_DIR / "app_settings.json")
+        return normalize_path(explicit or saved.get("models_dir") or DEFAULT_MODELS_DIR)
+    # A standalone downloader can still be used before the app is installed.
+    raw = explicit or str(DEFAULT_MODELS_DIR)
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in {"'", '"'}:
+        raw = raw[1:-1]
     return Path(os.path.expandvars(os.path.expanduser(raw))).resolve()
 
 
@@ -3264,7 +3277,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--verify", metavar="KEY", help="re-hash one local model without downloading")
     mode.add_argument("--status", action="store_true", help="show readiness for every catalog model")
     parser.add_argument("--json", action="store_true", help="emit JSON with --status")
-    parser.add_argument("--target-root", metavar="DIR", help="models root; defaults to VCAP_MODELS_DIR or the app models folder")
+    parser.add_argument("--target-root", metavar="DIR", help="override VCAP_MODELS_DIR, the saved model folder or the default models folder")
     parser.add_argument("--repo", metavar="REPO_ID", help=f"override the Hugging Face repo (default: {DEFAULT_REPO_ID})")
     parser.add_argument("--subfolder", metavar="PATH", help="override one selected model's HF subfolder (testing)")
     parser.add_argument("--only", action="append", default=[], metavar="GLOB", help="download/verify only matching files (testing; repeatable)")

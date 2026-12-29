@@ -10,6 +10,7 @@ import sys
 import unicodedata
 from pathlib import Path
 from typing import Iterable, Sequence, TypeVar
+from urllib.parse import unquote, urlsplit
 
 TPath = TypeVar("TPath", str, Path)
 _NATURAL_PARTS = re.compile(r"(\d+)")
@@ -74,30 +75,106 @@ MEDIA_EXTENSIONS: dict[str, set[str]] = {
 _CAPTION_PART_DIRECTORIES = frozenset({"video_caption", "audio_caption"})
 
 
-def _expand_percent_vars(value: str) -> str:
-    """Expand Windows-style percent variables even when running on POSIX."""
-
-    def replace(match: re.Match[str]) -> str:
-        return os.environ.get(match.group(1), match.group(0))
-
-    return re.sub(r"%([^%]+)%", replace, value)
+_ENV_VAR = re.compile(r"%([^%/\\]+)%|\$\{([^}]+)\}|\$([a-zA-Z_]\w*)")
 
 
-def normalize_path(p: str | os.PathLike[str], must_exist: bool = False) -> Path:
-    """Normalize a quoted or mixed-separator path to an absolute path."""
+def _environment_value(match: re.Match[str]) -> str:
+    name = next(group for group in match.groups() if group is not None)
+    return os.environ.get(name, match.group())
 
-    value = os.fspath(p).strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
-        value = value[1:-1].strip()
-    value = _expand_percent_vars(os.path.expandvars(os.path.expanduser(value)))
 
+def _local_uri(value: str) -> str:
+    """Decode a file URI exactly once. Its components are literal filenames."""
+
+    parts = urlsplit(value)
+    if parts.netloc.lower() not in ("", "localhost"):
+        raise ValueError("Use a local file URI. For a Windows share, paste its UNC path.")
+    if not parts.path.startswith("/") or parts.path.startswith("//") or "?" in value or "#" in value:
+        raise ValueError("Use an absolute file URI and encode any ? or # in the filename.")
+    if re.search(r"%(?![a-fA-F0-9]{2})", parts.path):
+        raise ValueError("Invalid percent escape in file URI. Paste the original file path.")
+    try:
+        path = unquote(parts.path, errors="strict")
+    except UnicodeDecodeError as exc:
+        raise ValueError("Use UTF-8 encoding in file URIs.") from exc
+    if "\0" in path or path.startswith(("//", "/\\")):
+        raise ValueError("Invalid local file URI. Paste the original file path.")
     if os.name == "nt":
-        value = value.replace("/", "\\")
-    else:
-        value = value.replace("\\", "/")
+        if not re.match(r"^/[A-Za-z]:/", path):
+            raise ValueError("Include the drive in a Windows file URI, for example file:///C:/Media.")
+        return path[1:].replace("/", "\\")
+    if re.match(r"^/[A-Za-z]:", path):
+        raise ValueError("This app runs on Linux. Use a path on this host or upload the file.")
+    return path
 
-    normalized = os.path.normpath(value)
-    result = Path(normalized).resolve(strict=False)
+
+def _validate_native(value: str) -> None:
+    if not value.strip() or "\0" in value:
+        raise ValueError("Enter a file or folder path with no NUL characters.")
+    if re.match(r"^[a-zA-Z]:", value):
+        if os.name != "nt":
+            raise ValueError("This app runs on Linux. Use a path on this host or upload the file.")
+        if not re.match(r"^[a-zA-Z]:[/\\]", value):
+            raise ValueError("Include the full drive path, for example C:\\Media instead of C:Media.")
+    elif re.match(r"^[a-zA-Z][\w+.-]*:", value):
+        raise ValueError("Enter a file path on the app host or a local file URI instead of a URL.")
+    if os.name != "nt":
+        if value.startswith("\\\\"):
+            raise ValueError("Use the Linux mount location of the share or upload the file.")
+        return
+    unc = value.replace("/", "\\")
+    if unc.startswith("\\\\"):
+        if re.match(r"^\\\\\?\\[A-Za-z]:\\", unc):
+            return
+        unc = re.sub(r"^\\\\\?\\UNC\\", lambda _: "\\\\", unc, flags=re.I)
+        if not re.match(r"^\\\\(?![.?]\\)[^\\]+\\[^\\]+", unc):
+            raise ValueError("Enter a complete UNC path, including both server and share.")
+
+
+def _native_path(raw: str) -> Path:
+    value = raw.strip()
+    if not value or "\0" in raw:
+        raise ValueError("Enter a file or folder path with no NUL characters.")
+    quoted = len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}
+    if quoted and not value[1:-1].strip():
+        raise ValueError("Enter a file or folder path between the quotes.")
+    if os.name != "nt" and (raw != value or quoted):
+        # Whitespace and quote characters can belong to a Linux filename.
+        if Path(raw).exists():
+            return Path(raw)
+    if quoted:
+        value = value[1:-1]
+    if value[:5].lower() == "file:":
+        return Path(_local_uri(value))
+    _validate_native(value)
+    # Existing names win over shell syntax. Check a literal parent too, so a
+    # new output in a directory called "$HOME" stays in the chosen directory.
+    if _ENV_VAR.search(value) or value.startswith("~") or (os.name != "nt" and "\\" in value):
+        literal = Path(value)
+        if literal.exists():
+            return literal
+        if literal.parent != Path(".") and literal.parent.is_dir() and not _ENV_VAR.search(literal.name):
+            if os.name == "nt" or "\\" not in literal.name:
+                return literal
+        value = _ENV_VAR.sub(_environment_value, value)
+        if os.name != "nt":
+            value = value.replace("\\", "/")
+        value = os.path.expanduser(value)
+        _validate_native(value)
+    return Path(value)
+
+
+def normalize_path(
+    p: str | os.PathLike[str], must_exist: bool = False, *, lexical: bool = False
+) -> Path:
+    """Parse a host path. Preserve snapshot symlinks only in lexical mode.
+
+    Use the default canonical path for containment checks. Resolve before
+    removing '..' because a parent component can itself be a symlink.
+    """
+
+    path = _native_path(os.fspath(p))
+    result = path.absolute() if lexical else path.resolve(strict=False)
     if must_exist and not result.exists():
         raise FileNotFoundError(f"Path does not exist: {result}")
     return result
@@ -184,16 +261,19 @@ def list_media_files(
     folder: str | os.PathLike[str],
     recursive: bool = False,
     kinds: Sequence[str] = ("video", "audio", "image"),
+    *,
+    exclude_dirs: Iterable[str | os.PathLike[str]] = (),
 ) -> list[Path]:
     """Discover non-hidden media files, tolerating inaccessible directories."""
 
     root = normalize_path(folder)
+    excluded = {normalize_path(path) for path in exclude_dirs}
     allowed = {
         extension
         for kind in kinds
         for extension in MEDIA_EXTENSIONS.get(str(kind).casefold(), set())
     }
-    if not root.is_dir() or not allowed:
+    if not root.is_dir() or not allowed or any(root.is_relative_to(path) for path in excluded):
         return []
 
     found: list[Path] = []
@@ -208,11 +288,17 @@ def list_media_files(
                     try:
                         if entry.is_file(follow_symlinks=True):
                             if item.suffix.casefold() in allowed:
+                                if excluded and entry.is_symlink():
+                                    target = item.resolve()
+                                    if any(target.is_relative_to(path) for path in excluded):
+                                        continue
                                 found.append(item)
                         elif (
                             recursive
                             and entry.is_dir(follow_symlinks=False)
-                            and item.name.casefold() not in _CAPTION_PART_DIRECTORIES
+                            and item not in excluded
+                            and os.path.normcase(item.name) not in _CAPTION_PART_DIRECTORIES
+                            and not (os.name == "nt" and item.is_junction())
                         ):
                             scan(item)
                     except (OSError, PermissionError):
@@ -230,7 +316,7 @@ _SIDECAR_SUFFIXES = frozenset({".txt", ".md"})
 def is_caption_part_path(path: str | os.PathLike[str]) -> bool:
     """Return True when the path lives inside a ``video_caption``/``audio_caption`` folder."""
 
-    return any(part.casefold() in _CAPTION_PART_DIRECTORIES for part in Path(path).parts[:-1])
+    return any(os.path.normcase(part) in _CAPTION_PART_DIRECTORIES for part in Path(path).parts[:-1])
 
 
 def exclude_caption_sidecars(files: Sequence[Path]) -> list[Path]:
@@ -246,7 +332,7 @@ def exclude_caption_sidecars(files: Sequence[Path]) -> list[Path]:
     media_stems: dict[Path, set[str]] = {}
     for file in files:
         if file.suffix.casefold() not in _SIDECAR_SUFFIXES:
-            media_stems.setdefault(file.parent, set()).add(file.stem.casefold())
+            media_stems.setdefault(file.parent, set()).add(os.path.normcase(file.stem))
     kept: list[Path] = []
     for file in files:
         if file.suffix.casefold() not in _SIDECAR_SUFFIXES:
@@ -255,7 +341,7 @@ def exclude_caption_sidecars(files: Sequence[Path]) -> list[Path]:
         if is_caption_part_path(file):
             continue
         stems = media_stems.get(file.parent, set())
-        stem = file.stem.casefold()
+        stem = os.path.normcase(file.stem)
         if stem in stems:
             continue
         base = stem.rsplit("_", 1)[0] if "_" in stem else ""

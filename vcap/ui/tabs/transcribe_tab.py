@@ -30,6 +30,7 @@ from vcap.ui.components import (
     progress_panel,
     render_progress_html,
     log_panel,
+    upload_path,
 )
 
 if TYPE_CHECKING:
@@ -99,7 +100,7 @@ def _path_values(value: Any) -> list[str]:
     values = value if isinstance(value, (list, tuple)) else [value]
     resolved: list[str] = []
     for item in values:
-        raw = getattr(item, "name", item)
+        raw = upload_path(item)
         if not str(raw or "").strip():
             continue
         try:

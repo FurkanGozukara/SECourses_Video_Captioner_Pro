@@ -2202,6 +2202,9 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
                                     elem_classes=["vc-status"],
                                     elem_id="vc_override_status",
                                 )
+                                # State belongs to Caption, keeping each Tabs child index
+                                # aligned with the corresponding browser tab.
+                                downloaded_for = gr.State("")
                                 download_tail = gr.Button(
                                     "⬇ Download generation tail (7.6 GB)", variant="primary",
                                     visible=False, elem_id="vc_download_h3_tail",
@@ -5317,10 +5320,10 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
         folder = _model_path_text(saved)
         current = _model_path_text(selected)
         try:
-            path = Path(text).expanduser() if text else None
-        except RuntimeError:
-            raise gr.Error("Check the home folder in the model path.") from None
-        chosen = text
+            path = normalize_path(text, lexical=True) if text else None
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise gr.Error(f"Check the model path. {exc}") from None
+        chosen = str(path) if path is not None else ""
         matches = None
         if path is not None and path.is_dir():
             folder = str(path.absolute())
@@ -5401,7 +5404,6 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
         gr.Info("Generation tail verified. Your H3 model is ready.")
         return apply_model_path(selected, saved, selected, *args)
 
-    downloaded_for = gr.State("")
     download_tail.click(
         download_for_encoder, inputs=override_video_model_path, outputs=downloaded_for,
         concurrency_limit=1, show_progress_on=[download_tail], api_visibility="private",

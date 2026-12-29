@@ -31,6 +31,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, Mapping
 
+from vcap.core.paths import normalize_path
+
 from . import vlm_files
 
 OverrideKind = Literal["gguf", "transformers", "vlm", "ctranslate2"]
@@ -154,13 +156,11 @@ def format_bytes(value: int) -> str:
 
 def _clean_path(raw: Any) -> Path | None:
     text = str(raw or "").strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in {'"', "'"}:
-        text = text[1:-1].strip()
-    if not text:
+    if not text or (len(text) >= 2 and text[0] == text[-1] and text[0] in {'"', "'"} and not text[1:-1].strip()):
         return None
     # Keep snapshot symlink names. Resolving an HF snapshot file to its
     # extensionless cache blob loses both the file type and its companions.
-    return Path(text).expanduser().absolute()
+    return normalize_path(raw, lexical=True)
 
 
 def _file_size(path: Path) -> int:

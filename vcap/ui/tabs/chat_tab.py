@@ -21,7 +21,8 @@ from vcap.models.overrides import describe_override
 from vcap.models.registry import MODEL_SPECS, get_variant, variant_to_family
 from vcap.pipeline.chat import ChatRequest, ChatResponse, save_conversation
 from vcap.prompts.presets import default_preset_for, get_preset, list_presets, render_prompt
-from vcap.ui.components import action_button, context_usage_text, pick_marker, user_pick
+from vcap.ui.components import action_button, context_usage_text, pick_marker, upload_path, user_pick
+from vcap.ui.model_browser import path_field
 
 if TYPE_CHECKING:
     from vcap.ui.app import UiContext
@@ -147,7 +148,7 @@ def _uploaded_paths(value: Any) -> list[str]:
     values = value if isinstance(value, (list, tuple)) else ([] if value is None else [value])
     result: list[str] = []
     for item in values:
-        raw = getattr(item, "path", getattr(item, "name", item))
+        raw = upload_path(item)
         if raw:
             result.append(str(raw))
     return result
@@ -474,7 +475,8 @@ def build(ctx: "UiContext") -> ChatTabHandles:
                         label="Attachments",
                         height=112,
                     )
-                path = gr.Textbox(
+                path = path_field(
+                    ctx, "attachment", elem_id="vc_chat_media_path",
                     label="Media path",
                     placeholder="Paste a local path; use one path per line",
                     info="Quoted, mixed-separator, Unicode, video, audio, and image paths are supported.",

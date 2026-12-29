@@ -14,6 +14,24 @@ if TYPE_CHECKING:
 
 CHANGELOG_ENTRIES: list[tuple[str, str, str]] = [
     (
+        "v2.3",
+        "2026-12-29",
+        """
+### Pick files and folders throughout your workflow
+
+Paste a path or use the icon beside it on Windows and Linux. Choose a batch destination, attach media in Chat, open captions for review or select a dataset folder. The browser shows files on the machine running the app. Use Upload to bring in a file from a different computer.
+
+- Open a local ZIP by path, then extract it when you are ready.
+- Pick an output folder for your trainer configuration and edit the filename before saving.
+- Select a saved run in Recover Settings, even if you uploaded a different file earlier.
+- Keep case-sensitive clip names separate on Linux. Sub-split skips its own destination when you run it again.
+
+### Keep your setup between launches
+
+Download the new installer ZIP from the Patreon guide and extract it into your existing installer folder. Run the update script. The Windows launcher and model downloader now respect the model directory you saved in Global Settings. The updater stops if it finds edited application files so you can keep your changes.
+""".strip(),
+    ),
+    (
         "v2.2",
         "2026-12-28",
         """

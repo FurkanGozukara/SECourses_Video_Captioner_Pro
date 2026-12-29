@@ -33,6 +33,7 @@ from vcap.core.paths import (
 )
 from vcap.core.scene_split import fixed_length_segments, split_video
 from vcap.ui.components import action_button, render_progress_html
+from vcap.ui.model_browser import path_field
 
 if TYPE_CHECKING:
     from vcap.ui.app import UiContext
@@ -265,7 +266,8 @@ def build(ctx: "UiContext") -> None:
 
     with gr.Accordion("Clip fitness checker", open=True):
         with gr.Row():
-            fitness_folder = gr.Textbox(
+            fitness_folder = path_field(
+                ctx, "directory", elem_id="vc_fitness_source",
                 value=str(ctx.outputs_dir), label="Source folder",
                 info="Video clips are scanned recursively for trainer compatibility.", scale=5,
             )
@@ -287,7 +289,8 @@ def build(ctx: "UiContext") -> None:
             )
         fitness_suggestion = gr.Markdown(initial_suggestion, elem_classes=["vc-status"])
         with gr.Row():
-            plan_output_dir = gr.Textbox(
+            plan_output_dir = path_field(
+                ctx, "destination", elem_id="vc_fitness_output",
                 value=str(ctx.outputs_dir / "clip_fitness"),
                 label="Plan output directory",
                 info="Plans are timestamped here; clip_fitness plan folders are skipped by analysis.",
@@ -315,7 +318,8 @@ def build(ctx: "UiContext") -> None:
 
     with gr.Accordion("Kohya / Musubi TOML generator", open=True):
         with gr.Row():
-            dataset_root = gr.Textbox(
+            dataset_root = path_field(
+                ctx, "directory", elem_id="vc_dataset_root",
                 value=str(ctx.outputs_dir), label="Dataset root",
                 info="Root or parent of direct-media dataset folders.", scale=5,
             )
@@ -352,7 +356,8 @@ def build(ctx: "UiContext") -> None:
             ltx_defaults = action_button("LTX 121f 25fps", "violet")
             minimax_defaults = action_button("MiniMax H3 124f", "orange")
         with gr.Row():
-            toml_output = gr.Textbox(
+            toml_output = path_field(
+                ctx, "toml", elem_id="vc_dataset_toml",
                 value=str(ctx.outputs_dir / "dataset_config.toml"), label="Output path",
                 info="Destination for the generated UTF-8 TOML.", scale=5,
             )
@@ -364,11 +369,13 @@ def build(ctx: "UiContext") -> None:
 
     with gr.Accordion("Sub-split tool", open=False):
         with gr.Row():
-            split_folder = gr.Textbox(
+            split_folder = path_field(
+                ctx, "directory", elem_id="vc_split_source",
                 value=str(ctx.outputs_dir), label="Video folder",
                 info="Videos are scanned recursively and written into separate clip folders.", scale=5,
             )
-            split_output = gr.Textbox(
+            split_output = path_field(
+                ctx, "destination", elem_id="vc_split_output",
                 value=str(ctx.outputs_dir / "sub_split"), label="Output root",
                 info="Each source uses a collision-safe <stem> directory.", scale=5,
             )
@@ -526,8 +533,8 @@ def build(ctx: "UiContext") -> None:
             try:
                 root = normalize_path(folder_value, must_exist=True)
                 out_root = normalize_path(output_value)
+                files = _split_sources(root, out_root)
                 out_root.mkdir(parents=True, exist_ok=True)
-                files = list_media_files(root, recursive=True, kinds=("video",))
                 total = max(1, len(files))
                 written = 0
                 for file_index, path in enumerate(files):
@@ -576,6 +583,16 @@ def build(ctx: "UiContext") -> None:
         split_handler, inputs=[split_folder, split_output, target_seconds, overlap, split_mode],
         outputs=[split_progress, split_log], show_progress="hidden", api_visibility="private",
     )
+
+
+def _split_sources(root: Path, out_root: Path) -> list[Path]:
+    """Avoid splitting a previous run's clips when using the default nested output."""
+    if not root.is_dir():
+        raise NotADirectoryError(root)
+    if root == out_root:
+        raise ValueError("Choose a separate output folder for the split clips.")
+    excluded = [out_root] if out_root.is_relative_to(root) else []
+    return list_media_files(root, recursive=True, kinds=("video",), exclude_dirs=excluded)
 
 
 __all__ = [

@@ -10,6 +10,7 @@ import gradio as gr
 from vcap.core.app_settings import APP_SETTINGS_PATH, load_app_settings, save_app_settings
 from vcap.core.paths import normalize_path, open_in_file_manager
 from vcap.ui.components import action_button
+from vcap.ui.model_browser import path_field
 from vcap.ui.theme import THEME_CHANGE_JS
 
 if TYPE_CHECKING:
@@ -23,7 +24,8 @@ def build(ctx: "UiContext") -> None:
     with gr.Row(equal_height=False):
         with gr.Column(scale=5, min_width=360):
             gr.Markdown("### Storage")
-            outputs_dir = gr.Textbox(
+            outputs_dir = path_field(
+                ctx, "destination", elem_id="vc_outputs_dir",
                 value=str(ctx.outputs_dir),
                 label="Outputs directory",
                 info="Applies immediately to single runs and batch run metadata after saving.",
@@ -37,7 +39,8 @@ def build(ctx: "UiContext") -> None:
                 in_preset=False,
                 kind="str",
             )
-            temp_dir = gr.Textbox(
+            temp_dir = path_field(
+                ctx, "destination", elem_id="vc_temp_dir",
                 value=str(ctx.temp_dir),
                 label="Temporary directory",
                 info="Takes effect after restart so Gradio, previews, and workers use the new path.",
@@ -51,7 +54,8 @@ def build(ctx: "UiContext") -> None:
                 in_preset=False,
                 kind="str",
             )
-            models_dir = gr.Textbox(
+            models_dir = path_field(
+                ctx, "directory", elem_id="vc_models_dir",
                 value=str(ctx.models_dir),
                 label="Models directory",
                 info="Takes effect after restart so model discovery uses the new path.",
@@ -65,7 +69,8 @@ def build(ctx: "UiContext") -> None:
                 in_preset=False,
                 kind="str",
             )
-            logs_dir = gr.Textbox(
+            logs_dir = path_field(
+                ctx, "destination",
                 value=str(persisted.get("logs_dir") or ctx.logs_dir),
                 label="Logs directory",
                 info="Log directory; takes effect after restart.",
@@ -81,7 +86,8 @@ def build(ctx: "UiContext") -> None:
                 in_metadata=False,
                 kind="str",
             )
-            ffmpeg_path = gr.Textbox(
+            ffmpeg_path = path_field(
+                ctx, "ffmpeg",
                 value=str(persisted.get("ffmpeg_path") or ""),
                 label="FFmpeg path",
                 info=(

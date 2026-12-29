@@ -1,37 +1,31 @@
 @echo off
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
+pushd "%~dp0SECourses_Video_Captioner_Pro" 2>nul || goto :missing
+if not exist "venv\Scripts\python.exe" goto :incomplete
+if not exist "secourses_app.py" goto :incomplete
 
-set "BASE_DIR=%~dp0SECourses_Video_Captioner_Pro"
-if not exist "%BASE_DIR%\venv\Scripts\activate.bat" (
-    echo.
-    echo ERROR: Virtual environment not found at:
-    echo   %BASE_DIR%\venv
-    echo Run Windows_Install_and_Update.bat first.
-    echo.
-    pause
-    exit /b 1
-)
-
-if not exist "%BASE_DIR%\temp" mkdir "%BASE_DIR%\temp"
-if not exist "%BASE_DIR%\models" mkdir "%BASE_DIR%\models"
-
-set "TEMP=%BASE_DIR%\temp"
-set "TMP=%BASE_DIR%\temp"
-set "MODELS_DIR=%BASE_DIR%\models"
-set "VCAP_MODELS_DIR=%BASE_DIR%\models"
-set "HF_HOME=%BASE_DIR%\models"
-set "TRANSFORMERS_CACHE=%BASE_DIR%\models"
-set "PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.8"
+set "VIRTUAL_ENV=%CD%\venv"
+set "PATH=%VIRTUAL_ENV%\Scripts;%PATH%"
+if not defined HF_HOME set "HF_HOME=%CD%\models"
+if not defined PYTORCH_CUDA_ALLOC_CONF set "PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.8"
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 set "PYTHONUNBUFFERED=1"
 set "HF_HUB_ENABLE_HF_TRANSFER=0"
-set "CUDA_DEVICE_ORDER=PCI_BUS_ID"
-set "CUDA_MODULE_LOADING=LAZY"
+if not defined CUDA_DEVICE_ORDER set "CUDA_DEVICE_ORDER=PCI_BUS_ID"
+if not defined CUDA_MODULE_LOADING set "CUDA_MODULE_LOADING=LAZY"
 
-cd /d "%BASE_DIR%" || exit /b 1
-call venv\Scripts\activate.bat || exit /b 1
-python secourses_app.py %*
+set "BROWSER_OPTION="
+if "%VCAP_NO_BROWSER%"=="1" set "BROWSER_OPTION=--no-browser"
+"venv\Scripts\python.exe" secourses_app.py %BROWSER_OPTION% %*
 set "APP_EXIT=%ERRORLEVEL%"
+popd
 pause
 exit /b %APP_EXIT%
+
+:incomplete
+popd
+:missing
+echo ERROR: Run Windows_Install_and_Update.bat in this folder first.
+pause
+exit /b 1

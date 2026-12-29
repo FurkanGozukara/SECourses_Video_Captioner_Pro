@@ -15,6 +15,7 @@ from typing import Any
 
 from .overrides import (
     _check_family_compatibility,
+    _clean_path,
     _gguf_files,
     _gguf_groups,
     _is_ctranslate2_folder,
@@ -106,9 +107,9 @@ def scan_roots(extra: Any = "") -> list[tuple[Path, bool]]:
         loose = False
     if loose:
         roots.append((root.parent, False))
-    text = str(extra or "").strip().strip("\"'")
-    if text:
-        roots.append((Path(text).expanduser(), True))
+    library = _clean_path(extra)
+    if library is not None:
+        roots.append((library, True))
     return roots
 
 
@@ -140,11 +141,17 @@ def _walk(root: Path, recurse: bool) -> list[Path]:
         return []
     result: list[Path] = []
     pending: list[tuple[Path, int]] = [(root, 0)]
-    visited = 0
-    while pending and visited < MAX_FOLDERS:
+    visited: set[Path] = set()
+    while pending and len(visited) < MAX_FOLDERS:
         folder, depth = pending.pop(0)
-        visited += 1
-        result.extend(_candidates(folder))
+        try:
+            canonical = folder.resolve(strict=True)
+            if canonical in visited:
+                continue
+            visited.add(canonical)
+            result.extend(_candidates(folder))
+        except (OSError, RuntimeError):
+            continue
         if not recurse or depth >= MAX_DEPTH:
             continue
         try:
@@ -222,8 +229,8 @@ def _scan(roots: list[tuple[Path, bool]]) -> list[CustomModel]:
 def scan_model_path(raw: Any) -> list[CustomModel]:
     """List just the chosen model or the models inside one selected library."""
 
-    text = str(raw or "").strip().strip("\"'")
-    return _scan([(Path(text).expanduser(), True)]) if text else []
+    path = _clean_path(raw)
+    return _scan([(path, True)]) if path is not None else []
 
 
 def scan_custom_models(extra: Any = "") -> list[CustomModel]:

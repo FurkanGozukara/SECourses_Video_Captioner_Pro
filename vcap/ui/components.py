@@ -31,7 +31,7 @@ from vcap.core.paths import (
 )
 from vcap.core.presets import PresetError
 from vcap.ui.theme import TOGGLE_ACCORDIONS_JS
-from vcap.ui.model_browser import model_browser
+from vcap.ui.model_browser import bind_picker, model_browser, path_field
 
 if TYPE_CHECKING:
     from vcap.ui.app import UiContext
@@ -694,20 +694,29 @@ class MediaInputHandles:
     txt_only_mirror: Any = None
 
 
+def upload_path(item: Any) -> Any:
+    """A pathlib object has .name too, but that property loses the directory."""
+    if isinstance(item, (str, os.PathLike)):
+        return os.fspath(item)
+    if isinstance(item, Mapping):
+        return item.get("path") or item.get("name")
+    return getattr(item, "path", None) or getattr(item, "name", item)
+
+
 def _paths(value: Any) -> list[str]:
     if value is None:
         return []
     values = value if isinstance(value, (list, tuple)) else [value]
     result: list[str] = []
     for item in values:
-        raw = getattr(item, "name", item)
+        raw = upload_path(item)
         if raw:
             try:
                 path = normalize_path(str(raw))
+                if path.is_file():
+                    result.append(str(path))
             except Exception:
                 continue
-            if path.is_file():
-                result.append(str(path))
     return list(dict.fromkeys(result))
 
 
@@ -1177,15 +1186,22 @@ def media_input_block(
                         "the folder options below.",
                         elem_classes=["vc-help"],
                     )
+                    with gr.Accordion("Use a ZIP path on the app computer", open=False):
+                        zip_path = path_field(
+                            ctx, "archive", label="ZIP path", elem_id=f"{input_tabs_elem_id}-zip-path",
+                            placeholder="Full path to a .zip archive",
+                        )
+                        extract_local = action_button("Extract ZIP", "copper", elem_id=f"{input_tabs_elem_id}-extract")
                     zip_status = gr.Markdown("", visible=False)
                 else:
                     zip_upload = gr.State(None)
                 default_output = str(output_folder_default or (ctx.outputs_dir / "batch_captions"))
-                output_folder = gr.Textbox(
-                    value=default_output,
-                    label=output_folder_label,
-                    info=output_folder_info,
-                )
+                with gr.Row(equal_height=False):
+                    output_folder = gr.Textbox(
+                        value=default_output, label=output_folder_label, info=output_folder_info,
+                        elem_id=f"{input_tabs_elem_id}-output-path", scale=5, min_width=165,
+                    )
+                    output_picker = bind_picker(ctx, output_folder, "destination")
                 ctx.reg(
                     setting_key("batch_output_folder"),
                     output_folder,
@@ -1369,14 +1385,23 @@ def media_input_block(
             return str(mode_guard["mode"]), int(mode_guard["revision"])
 
     def choose_upload(value: Any) -> tuple[Any, ...]:
-        activate_mode("upload")
+        revision = activate_mode("upload")
         selected = _paths(value)
+        result = (*_preview_updates(selected), selected)
+        return result if mode_snapshot() == ("upload", revision) else tuple(gr.skip() for _ in result)
+
+    def path_preview(value: str) -> tuple[Any, ...]:
+        selected = _paths(value)
+        if str(value or "").strip() and not selected:
+            preview = list(_preview_updates([]))
+            preview[3] = "<span class='vc-err'>Choose a readable file on the app computer. Check the path and permissions.</span>"
+            return (*preview, [])
         return (*_preview_updates(selected), selected)
 
     def choose_path(value: str) -> tuple[Any, ...]:
-        activate_mode("path")
-        selected = _paths(value)
-        return (*_preview_updates(selected), selected)
+        revision = activate_mode("path")
+        result = path_preview(value)
+        return result if mode_snapshot() == ("path", revision) else tuple(gr.skip() for _ in result)
 
     def scan_folder(
         value: str,
@@ -1389,9 +1414,11 @@ def media_input_block(
         existing_extension_value: str = ".txt",
         save_next_value: bool = False,
     ) -> tuple[Any, ...]:
-        active_mode, revision = mode_snapshot()
-        if active_mode != "folder":
-            return tuple(gr.skip() for _ in folder_outputs)
+        with mode_guard_lock:
+            if mode_guard["mode"] != "folder":
+                return tuple(gr.skip() for _ in folder_outputs)
+            mode_guard["revision"] += 1
+            revision = mode_guard["revision"]
         selected, summary = _folder_scan(
             value,
             recursive_value,
@@ -1409,7 +1436,8 @@ def media_input_block(
         )
         if mode_snapshot() != ("folder", revision):
             return tuple(gr.skip() for _ in folder_outputs)
-        return (*_preview_updates(selected), selected, summary)
+        result = (*_preview_updates(selected), selected, summary)
+        return result if mode_snapshot() == ("folder", revision) else tuple(gr.skip() for _ in folder_outputs)
 
     def select_input_mode(event: gr.SelectData, files_value: Any, path_value: str) -> tuple[Any, ...]:
         """Switch the input mode and re-render the preview of the newly active tab.
@@ -1420,18 +1448,29 @@ def media_input_block(
         """
 
         selected_mode = input_mode_from_tab(event)
-        activate_mode(selected_mode)
+        # The individual tab handler can already be scanning the same selection.
+        # Do not invalidate that scan when Gradio delivers Tabs.select second.
+        with mode_guard_lock:
+            if mode_guard["mode"] != selected_mode:
+                mode_guard.update(mode=selected_mode, revision=mode_guard["revision"] + 1)
+            revision = mode_guard["revision"]
         # Keep the server-side Tabs selection in sync with its input state.
         # Otherwise a parent-tab update can restore the initial upload panel
         # while the worker still uses the user's path or folder selection.
         tab_update = gr.update(selected=selected_mode)
         if selected_mode == "upload":
             selected = _paths(files_value)
-            return (selected_mode, *_preview_updates(selected), selected, tab_update)
-        if selected_mode == "path":
-            selected = _paths(path_value)
-            return (selected_mode, *_preview_updates(selected), selected, tab_update)
-        return (selected_mode, *[gr.skip() for _ in preview_outputs], gr.skip(), tab_update)
+            preview = (*_preview_updates(selected), selected)
+        elif selected_mode == "path":
+            preview = path_preview(path_value)
+        else:
+            preview = tuple(gr.skip() for _ in range(len(preview_outputs) + 1))
+        active, latest = mode_snapshot()
+        if active != selected_mode:
+            return tuple(gr.skip() for _ in range(len(preview) + 2))
+        if latest != revision:
+            preview = tuple(gr.skip() for _ in preview)
+        return (selected_mode, *preview, tab_update)
 
     def choose_folder_tab(*values: Any) -> tuple[Any, ...]:
         activate_mode("folder")
@@ -1528,6 +1567,12 @@ def media_input_block(
             show_progress="hidden",
             api_visibility="private",
         )
+        if output_picker is not None:
+            save_next_to_source.change(
+                lambda enabled: gr.update(visible=not bool(enabled)),
+                inputs=save_next_to_source, outputs=output_picker, queue=False,
+                trigger_mode="multiple", show_progress="hidden", api_visibility="private",
+            )
     for trigger in scan_triggers:
         trigger(
             scan_folder,
@@ -1548,8 +1593,8 @@ def media_input_block(
         name_filter_value: str,
         save_next_value: bool = False,
     ) -> tuple[Any, ...]:
-        activate_mode("folder")
-        raw = getattr(uploaded, "name", uploaded)
+        revision = activate_mode("folder")
+        raw = upload_path(uploaded)
         if not raw:
             return (
                 gr.skip(),
@@ -1557,7 +1602,7 @@ def media_input_block(
                 *[gr.skip() for _ in preview_outputs],
                 gr.skip(),
                 gr.skip(),
-                gr.update(value="", visible=False),
+                gr.update(value="<span class='vc-warn'>Choose a ZIP archive or enter its path.</span>", visible=True),
             )
         try:
             # Task F1 owns the extractor. Keep the UI importable while that
@@ -1574,6 +1619,8 @@ def media_input_block(
             )
         try:
             source = normalize_path(str(raw), must_exist=True)
+            if not source.is_file() or source.suffix.lower() != ".zip":
+                raise ValueError("Choose a ZIP archive on the app computer.")
             stamp = time.strftime("%Y%m%d_%H%M%S")
             stem = sanitize_filename(source.stem) or "batch"
             destination = normalize_path(
@@ -1631,10 +1678,13 @@ def media_input_block(
             else:
                 extraction_line += "."
             message = f"<span class='vc-ok'>{extraction_line}{skipped_text}</span>"
+            preview = _preview_updates(selected)
+            if mode_snapshot() != ("folder", revision):
+                return tuple(gr.skip() for _ in range(len(folder_outputs) + 3))
             return (
                 str(selected_folder),
                 gr.update(value=effective_recursive),
-                *_preview_updates(selected),
+                *preview,
                 selected,
                 scan_text,
                 gr.update(value=message, visible=True),
@@ -1650,22 +1700,17 @@ def media_input_block(
             )
 
     if show_archive_upload:
-        zip_upload.upload(
-            extract_batch_zip,
-            inputs=[
-                zip_upload,
-                recursive,
-                output_folder,
-                overwrite,
-                limit_items,
-                include_kinds,
-                name_filter,
-                *([save_next_to_source] if save_next_to_source is not None else []),
-            ],
-            outputs=[folder, recursive, *folder_outputs, zip_status],
-            show_progress="minimal",
-            api_visibility="private",
-        )
+        for event, source_field in ((zip_upload.upload, zip_upload), (extract_local.click, zip_path)):
+            event(
+                extract_batch_zip,
+                inputs=[
+                    source_field, recursive, output_folder, overwrite, limit_items, include_kinds, name_filter,
+                    *([save_next_to_source] if save_next_to_source is not None else []),
+                ],
+                outputs=[folder, recursive, *folder_outputs, zip_status],
+                show_progress="minimal",
+                api_visibility="private",
+            )
         zip_upload.clear(
             lambda: gr.update(value="", visible=False),
             outputs=zip_status,

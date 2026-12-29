@@ -30,6 +30,8 @@ chmod +x Massed_Compute_Install.sh
 
 HF_HOME keeps Hugging Face cache files on this storage. You can point it at another persistent folder with enough free space before running the installer.
 
+To update, stop the app and run the installer again from the extracted folder. It checks the existing checkout and applies fast-forward updates. Save any local code edits before updating. Models and outputs stay in their folders.
+
 The installer prepares Python 3.12 and builds the pinned CUDA llama.cpp runtime used by GGUF model variants. If that best-effort build reports a warning, open the System & Models tab after launch and click Install / repair llama.cpp to retry it.
 
 To use after install
@@ -37,9 +39,10 @@ To use after install
 Open a new terminal in the folder where you downloaded files and executed
 
 cd SECourses_Video_Captioner_Pro
-git pull
 source venv/bin/activate
 python secourses_app.py --share
+
+Keep the share URL private. With a shared session, upload media from your device or paste a path on the server. File and folder browsing is available by default on a local, unshared connection.
 
 The app selects the venv's CUDA 13 libraries and repairs older CUDA 12 Whisper/cuDNN dependencies automatically. To run the repair explicitly: python -m vcap.core.cuda_runtime --repair
 
@@ -47,4 +50,4 @@ Models download automatically on first use in the app.
 
 To open the downloader menu manually from the distribution folder:
 
-SECourses_Video_Captioner_Pro/venv/bin/python Models_Downloader.py
+SECourses_Video_Captioner_Pro/venv/bin/python SECourses_Video_Captioner_Pro/Models_Downloader.py

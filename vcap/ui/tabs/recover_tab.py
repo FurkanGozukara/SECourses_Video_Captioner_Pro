@@ -12,7 +12,8 @@ import gradio as gr
 from vcap.core import gpu
 from vcap.core.outputs import load_metadata
 from vcap.core.paths import natural_sort_key, normalize_path
-from vcap.ui.components import action_button
+from vcap.ui.components import action_button, upload_path
+from vcap.ui.model_browser import path_field
 
 if TYPE_CHECKING:
     from vcap.core.registry import SettingsRegistry
@@ -307,7 +308,8 @@ def build(ctx: "UiContext") -> None:
                 metadata_file = gr.File(
                     label="Metadata file", file_types=[".json"], type="filepath",
                 )
-            metadata_path = gr.Textbox(
+            metadata_path = path_field(
+                ctx, "metadata", elem_id="vc_recover_metadata",
                 value=newest or "", label="Metadata path",
                 info="Enter metadata.json or a single/batch run folder containing it.",
             )
@@ -340,6 +342,17 @@ def build(ctx: "UiContext") -> None:
 
     registry = ctx.registry
 
+    # Keep one visible source of truth. A new upload fills the same field
+    # as the picker. Editing it or selecting a recent run takes precedence.
+    metadata_file.upload(
+        lambda value: str(upload_path(value) or ""), inputs=metadata_file, outputs=metadata_path,
+        queue=False, show_progress="hidden", api_visibility="private",
+    )
+    metadata_path.change(
+        lambda current, uploaded: gr.skip() if not uploaded or current == str(upload_path(uploaded)) else None,
+        inputs=[metadata_path, metadata_file], outputs=metadata_file,
+        queue=False, show_progress="hidden", api_visibility="private",
+    )
     recent.change(
         lambda value: value or "", inputs=recent, outputs=metadata_path,
         queue=False, show_progress="hidden", api_visibility="private",
@@ -359,11 +372,7 @@ def build(ctx: "UiContext") -> None:
     }
 
     def resolve_path(upload: Any, typed: str, selected: str) -> str:
-        if upload:
-            if isinstance(upload, Mapping):
-                return str(upload.get("path") or upload.get("name") or "")
-            return str(getattr(upload, "name", upload))
-        return str(typed or selected or "")
+        return str(typed or upload_path(upload) or selected or "")
 
     def load_handler(upload: Any, typed: str, selected: str, *current_values: Any) -> tuple[Any, str, dict[str, Any], Any]:
         source = resolve_path(upload, typed, selected)
@@ -400,10 +409,13 @@ def build(ctx: "UiContext") -> None:
         recovered: dict[str, Any],
         model_prompt_only: bool,
         include_paths: bool,
+        current_path: str,
     ) -> tuple[Any, ...]:
         entry_count = len(registry.entries())
         if not isinstance(recovered, dict):
             return (*[gr.skip() for _ in range(entry_count)], "<span class='vc-warn'>Load metadata first.</span>")
+        if recovered.get("path") and current_path != recovered["path"]:
+            return (*[gr.skip() for _ in range(entry_count)], "<span class='vc-warn'>Load the selected metadata before applying it.</span>")
         document = recovered.get("document")
         if not isinstance(document, Mapping):
             stored = recovered.get("settings")
@@ -448,7 +460,7 @@ def build(ctx: "UiContext") -> None:
         "apply_all": apply_all,
         "apply_model_prompt": apply_model_prompt,
         "apply_handler": apply_handler,
-        "apply_inputs": [recovered_state, restore_paths],
+        "apply_inputs": [recovered_state, restore_paths, metadata_path],
         "apply_status": recovery_status,
         "wired": False,
     }
@@ -472,10 +484,11 @@ def wire(ctx: "UiContext") -> None:
         api_visibility="private",
     )
     apply_all_event = binding["apply_all"].click(
-        lambda recovered, include_paths: binding["apply_handler"](
+        lambda recovered, include_paths, current_path: binding["apply_handler"](
             recovered,
             False,
             include_paths,
+            current_path,
         ),
         inputs=binding["apply_inputs"],
         outputs=[*registry_components, binding["apply_status"]],
@@ -484,10 +497,11 @@ def wire(ctx: "UiContext") -> None:
         api_visibility="private",
     )
     apply_model_event = binding["apply_model_prompt"].click(
-        lambda recovered, include_paths: binding["apply_handler"](
+        lambda recovered, include_paths, current_path: binding["apply_handler"](
             recovered,
             True,
             include_paths,
+            current_path,
         ),
         inputs=binding["apply_inputs"],
         outputs=[*registry_components, binding["apply_status"]],

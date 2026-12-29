@@ -5,13 +5,13 @@ from __future__ import annotations
 import os
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import gradio as gr
 
 from vcap import MODELS_DIR
-from vcap.core.paths import guess_kind_by_extension
+from vcap.core.paths import guess_kind_by_extension, natural_sort_key, normalize_path
 
 _LABELS = {
     "file": ("📄 Choose file", "Choose a model file", "Select a .safetensors or .gguf file."),
@@ -21,7 +21,18 @@ _LABELS = {
     "audio": ("📂 Browse", "Choose an audio model", "Select a GGUF file or open a Whisper or Transformers folder."),
     "media": ("📄 Choose file", "Choose a media file", "Select a file to preview it in the app."),
     "batch": ("📁 Choose folder", "Choose an input folder", "Open a folder, then select Use this folder to scan it."),
+    "directory": ("📁 Browse", "Choose a folder", "Open a folder on the app computer, then select Use this folder."),
+    "destination": ("📁 Browse", "Choose a destination", "Choose a folder here. You can type a new subfolder in the path field."),
+    "archive": ("📦 Browse", "Choose a ZIP archive", "Select the archive, then press Extract ZIP in the input panel."),
+    "metadata": ("📄 Browse", "Choose run metadata", "Select a JSON file or use a run folder containing metadata.json."),
+    "ffmpeg": ("📂 Browse", "Locate FFmpeg", "Select the FFmpeg executable or use its folder."),
+    "toml": ("📁 Browse", "Save dataset configuration", "Choose a folder to keep your filename, or select a TOML file. Edit the path before generating."),
+    "attachment": ("📎 Add file", "Attach media", "Select a video, audio file or image to add it to this chat."),
 }
+_MODEL_KINDS = {"file", "folder", "model", "mmproj", "audio"}
+_FOLDER_ONLY = {"folder", "batch", "directory", "destination"}
+_USE_FOLDER = _FOLDER_ONLY | {"model", "audio", "metadata", "ffmpeg", "toml"}
+_SUFFIX = {"archive": ".zip", "metadata": ".json", "toml": ".toml"}
 _PAGE = 100
 
 
@@ -49,8 +60,12 @@ def _locations() -> list[tuple[str, str]]:
 
 def _accept(name: str, kind: str) -> bool:
     lower = name.casefold()
-    if kind == "folder":
+    if kind in _FOLDER_ONLY:
         return False
+    if kind in _SUFFIX:
+        return lower.endswith(_SUFFIX[kind])
+    if kind == "ffmpeg":
+        return lower in {"ffmpeg", "ffmpeg.exe"}
     if lower.endswith(".gguf"):
         return kind == "mmproj" or "mmproj" not in lower
     return kind in ("model", "file") and lower.endswith(".safetensors")
@@ -59,16 +74,20 @@ def _accept(name: str, kind: str) -> bool:
 def _list_models(kind: str, data: dict, media_kinds: tuple[str, ...] = ()) -> dict:
     """Read one directory level. Only return the requested page of matching names."""
     locations = _locations()
-    media = kind in {"media", "batch"}
-    if media:
+    media = kind in {"media", "batch", "attachment"}
+    if kind not in _MODEL_KINDS:
         locations = [item for item in locations if item[0] != "Models"]
     try:
-        raw = str(data.get("path") or "").strip()
-        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in {"'", '"'}:
-            raw = raw[1:-1]
-        folder = Path(os.path.abspath(Path(raw).expanduser())) if raw else (Path.home() if media else MODELS_DIR)
+        raw = str(data.get("path") or "")
+        if kind == "attachment" and data.get("initial"):
+            raw = next((line for line in reversed(raw.splitlines()) if line.strip()), "")
+        default_folder = MODELS_DIR if kind in _MODEL_KINDS else Path.home()
+        folder = normalize_path(raw, lexical=True) if raw.strip() else default_folder
         if folder.is_file():
             folder = folder.parent
+        elif data.get("initial") and kind in {"destination", "toml", "directory", "ffmpeg"}:
+            # Start near a future output without silently correcting a manual Go.
+            folder = next((item for item in (folder, *folder.parents) if item.is_dir()), folder)
         query = str(data.get("query") or "").strip().casefold()
         entries = []
         model_files = 0
@@ -92,7 +111,7 @@ def _list_models(kind: str, data: dict, media_kinds: tuple[str, ...] = ()) -> di
                             entries.append((False, name))
                 except OSError:
                     continue  # e.g. an inaccessible junction
-        entries.sort(key=lambda pair: (not pair[0], pair[1].casefold(), pair[1]))
+        entries.sort(key=lambda pair: (not pair[0], natural_sort_key(pair[1]), pair[1]))
         total = len(entries)
         page = max(0, min(int(data.get("page", 0)), (total - 1) // _PAGE))
         offset = page * _PAGE
@@ -134,11 +153,55 @@ def model_browser(
         "", elem_id=elem_id, min_width=130, scale=1, visible=bool(enabled), apply_default_css=False,
         html_template=_HTML, css_template=_CSS, js_on_load=_JS, server_functions=[browse_models] if enabled else [],
         icon=icon, button_text=label or default_label, dialog_title=title, hint=hint,
-        hue="teal" if kind in ("folder", "batch") else "blue",
-        can_use_folder=kind in ("model", "folder", "audio", "batch"), folders_only=kind in ("folder", "batch"),
-        media=kind in ("media", "batch"),
+        hue="teal" if kind in _FOLDER_ONLY else "blue",
+        can_use_folder=kind in _USE_FOLDER, folders_only=kind in _FOLDER_ONLY,
+        media=kind in ("media", "batch"), models=kind in _MODEL_KINDS,
+        count_files=kind in ("batch", "folder"),
         start_id=getattr(start, "elem_id", ""), fallback_id=getattr(fallback, "elem_id", ""),
     )
+
+
+def _selected_path(kind: str, selected: str, current: str) -> str:
+    if kind == "attachment":
+        lines = (current or "").splitlines()
+        if not any(os.path.normcase(line.strip()) == os.path.normcase(selected) for line in lines):
+            lines.append(selected)
+        return "\n".join(lines)
+    if kind == "toml" and Path(selected).is_dir():
+        try:
+            target = normalize_path(current, lexical=True) if current else None
+        except (ValueError, RuntimeError, OSError):
+            target = None
+        name = target.name if target and target.suffix.lower() == ".toml" else "dataset_config.toml"
+        return str(Path(selected) / name)
+    return selected
+
+
+def bind_picker(ctx: Any, field: gr.Textbox, kind: str) -> gr.HTML | None:
+    """Keep the textbox authoritative. Its normal change event refreshes dependents."""
+    enabled = ctx.states.get("model_browser_access", False)
+    if not enabled:
+        return None
+    picker = model_browser(
+        kind, enabled=enabled, start=field, elem_id=f"{field.elem_id}-browse",
+        media_kinds=("video", "audio", "image") if kind == "attachment" else (),
+    )
+    picker.input(
+        lambda selected, current: _selected_path(kind, selected, current),
+        inputs=[picker, field], outputs=field, queue=False, show_progress="hidden", api_visibility="private",
+    )
+    return picker
+
+
+def path_field(ctx: Any, kind: str, *, elem_id: str, **kwargs: Any) -> gr.Textbox:
+    """A full-width path field on shared hosts and an adjacent picker where authorized."""
+    if not ctx.states.get("model_browser_access", False):
+        return gr.Textbox(elem_id=elem_id, **kwargs)
+    with gr.Column(scale=kwargs.pop("scale", 1), min_width=300):
+        with gr.Row(equal_height=False):
+            field = gr.Textbox(elem_id=elem_id, scale=5, min_width=165, **kwargs)
+            bind_picker(ctx, field, kind)
+    return field
 
 
 _HTML = """
@@ -216,7 +279,7 @@ const get = selector => element.querySelector(selector);
 const dialog = get('dialog'), path = get('.path'), filter = get('input[type=search]');
 const use = get('.use'), listing = get('.listing'), status = get('.status');
 let current, sequence = 0, timer;
-const read = id => document.getElementById(id)?.querySelector('textarea,input')?.value.trim();
+const read = id => document.getElementById(id)?.querySelector('textarea,input')?.value;
 function choose(value) {
     dialog.close();
     props.value = value;
@@ -230,7 +293,7 @@ function button(parent, text, click) {
     parent.append(b);
     return b;
 }
-async function show(folder, page = 0, query = '') {
+async function show(folder, page = 0, query = '', initial = false) {
     clearTimeout(timer);
     const id = ++sequence;
     filter.value = query;
@@ -242,7 +305,7 @@ async function show(folder, page = 0, query = '') {
     if (use) use.disabled = true;
     let data;
     try {
-        data = await server.browse_models({path: folder, query, page});
+        data = await server.browse_models({path: folder, query, page, initial});
     } catch {
         data = {error: 'Couldn’t reach the app. Check the connection and try again.'};
     }
@@ -268,11 +331,13 @@ async function show(folder, page = 0, query = '') {
     const end = data.offset + data.items.length;
     get('.prev').hidden = data.page === 0;
     get('.next').hidden = end === data.total;
-    if (props.folders_only && !query && !data.page && end === data.total) {
+    if (props.count_files && !query && !data.page && end === data.total) {
         const count = data.model_files;
         const what = props.media ? 'media' : 'model';
         status.textContent = count ? count + ' ' + what + (count === 1 ? ' file' : ' files') + ' in this folder.'
             : (data.total ? 'Open a subfolder or use this folder.' : 'No matching files or subfolders here.');
+    } else if (props.folders_only && !data.total && !query) {
+        status.textContent = 'Use this folder or open another location.';
     } else {
         status.textContent = !data.total ? (query ? 'No matches. Try a shorter name.' : 'No folders or matching files here.')
             : (data.total === 1 ? '1 item' : (data.offset + 1) + '–' + end + ' of ' + data.total);
@@ -298,8 +363,8 @@ async function show(folder, page = 0, query = '') {
 }
 get('.launch').onclick = () => {
     dialog.showModal();
-    const selected = !props.media && document.querySelector('#vc_custom_model_summary code')?.textContent;
-    show(read(props.start_id) || read(props.fallback_id) || selected || current?.path);
+    const selected = props.models && document.querySelector('#vc_custom_model_summary code')?.textContent;
+    show(read(props.start_id) || read(props.fallback_id) || selected || current?.path, 0, '', true);
     filter.focus();
 };
 get('.cancel').onclick = () => dialog.close();
@@ -307,7 +372,14 @@ dialog.onclose = () => { ++sequence; clearTimeout(timer); };
 dialog.onkeydown = e => e.stopPropagation();
 get('.go').onclick = () => show(path.value);
 path.onkeydown = e => { if (e.key === 'Enter') show(path.value); };
-path.oninput = () => { if (use) use.disabled = path.value !== current?.path; };
+path.oninput = () => {
+    clearTimeout(timer);
+    ++sequence;
+    if (use) use.disabled = true;
+    listing.replaceChildren();
+    get('.prev').hidden = get('.next').hidden = get('.up').disabled = true;
+    status.textContent = 'Press Enter or Go to open this folder.';
+};
 get('.up').onclick = () => show(current.parent);
 get('.prev').onclick = () => show(current.path, current.page - 1, filter.value);
 get('.next').onclick = () => show(current.path, current.page + 1, filter.value);

@@ -251,6 +251,7 @@ def test_loader_wires_block_swap_budget_and_report(
     })
     fractions: list[tuple[float, object]] = []
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "init", lambda: None)
     monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda _device: None)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _device: (free, total))
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda _device: reserved)

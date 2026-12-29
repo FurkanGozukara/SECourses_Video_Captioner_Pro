@@ -48,6 +48,7 @@ from vcap.models.registry import MODEL_SPECS, all_variant_choices, variant_to_fa
 from vcap.pipeline.job import InputItem, JobSpec, OutputSpec
 from vcap.prompts.presets import default_preset_for, get_preset, list_presets
 from vcap.ui.components import action_button
+from vcap.ui.model_browser import path_field
 
 if TYPE_CHECKING:
     from vcap.ui.app import UiContext
@@ -303,11 +304,8 @@ def _failed_media(root: Path, recursive: bool) -> tuple[set[str], set[str]]:
                 continue
             raw_path = str(result.get("path") or "")
             if raw_path:
-                try:
-                    paths.add(str(normalize_path(raw_path)).casefold())
-                except Exception:
-                    paths.add(raw_path.casefold())
-                names.add(Path(raw_path).name.casefold())
+                paths.add(_path_identity(raw_path))
+                names.add(os.path.normcase(Path(raw_path).name))
     return paths, names
 
 
@@ -333,7 +331,9 @@ def _path_values(value: Any) -> list[str]:
 
 
 def _metadata_candidate(raw: str, metadata_path: Path) -> Path:
-    text = str(raw).strip().strip('"').strip("'")
+    text = str(raw).strip()
+    if len(text) >= 2 and text[0] in {"'", '"'} and text[-1] == text[0]:
+        text = text[1:-1]
     direct = normalize_path(text)
     raw_path = Path(text)
     if raw_path.is_absolute():
@@ -373,19 +373,19 @@ def _is_caption_match(raw: str, caption_path: Path, metadata_path: Path) -> bool
     except Exception:
         return False
     return _path_identity(candidate) == _path_identity(caption_path) or (
-        candidate.stem.casefold() == caption_path.stem.casefold()
+        os.path.normcase(candidate.stem) == os.path.normcase(caption_path.stem)
         and candidate.suffix.casefold() in CAPTION_EXTENSIONS
     )
 
 
 def _path_identity(path: str | os.PathLike[str]) -> str:
-    """Return a Unicode-safe path key with Windows-style case folding."""
+    """Respect case-sensitive paths on Linux and preserve Windows matching."""
 
     try:
         value = os.path.normcase(str(normalize_path(path)))
     except Exception:
         value = os.path.normcase(os.fspath(path))
-    return value.casefold()
+    return value
 
 
 def _metadata_media_candidates(
@@ -403,7 +403,7 @@ def _metadata_media_candidates(
         matched = [
             entry
             for entry in entries
-            if any(Path(raw).stem.casefold() == caption_path.stem.casefold() for raw in _entry_source_paths(entry))
+            if any(os.path.normcase(Path(raw).stem) == os.path.normcase(caption_path.stem) for raw in _entry_source_paths(entry))
         ]
     if not matched and len(entries) == 1:
         matched = entries
@@ -420,7 +420,7 @@ def _metadata_media_candidates(
         *_path_values(document.get("input_path")),
     ]
     matching_configured = [
-        raw for raw in configured if Path(raw).stem.casefold() == caption_path.stem.casefold()
+        raw for raw in configured if os.path.normcase(Path(raw).stem) == os.path.normcase(caption_path.stem)
     ]
     raw_candidates.extend(matching_configured)
     if len(configured) == 1 or caption_path.stem.casefold() == "caption":
@@ -435,7 +435,7 @@ def _metadata_media_candidates(
             continue
         if guess_kind_by_extension(candidate) not in {"video", "audio", "image"}:
             continue
-        key = str(candidate).casefold()
+        key = os.path.normcase(candidate)
         if key not in seen:
             seen.add(key)
             candidates.append(candidate)
@@ -811,11 +811,8 @@ def _item_from_pair(
     stats = caption_stats(caption)
     status = "no media" if media is None else ("ok" if caption.strip() else "empty")
     if media is not None:
-        try:
-            normalized = str(normalize_path(media)).casefold()
-        except Exception:
-            normalized = str(media).casefold()
-        if normalized in failed_paths or media.name.casefold() in failed_names:
+        normalized = _path_identity(media)
+        if normalized in failed_paths or os.path.normcase(media.name) in failed_names:
             status = "failed"
     item: EditorItem = {
         "media_path": str(media) if media is not None else None,
@@ -874,7 +871,7 @@ def scan_folder(folder: str | os.PathLike[str], recursive: bool = False) -> list
     run_records = _read_batch_records(root)
     captions_by_key: dict[tuple[str, str], list[Path]] = {}
     for path in caption_files:
-        captions_by_key.setdefault((str(path.parent).casefold(), path.stem.casefold()), []).append(path)
+        captions_by_key.setdefault((os.path.normcase(path.parent), os.path.normcase(path.stem)), []).append(path)
     for candidates in captions_by_key.values():
         candidates.sort(key=lambda value: CAPTION_EXTENSIONS.index(value.suffix.casefold()))
 
@@ -884,12 +881,12 @@ def scan_folder(folder: str | os.PathLike[str], recursive: bool = False) -> list
     generic_assignments: set[str] = set()
     direct_counts: dict[str, int] = {}
     for media in media_files:
-        key = str(media.parent).casefold()
+        key = os.path.normcase(media.parent)
         direct_counts[key] = direct_counts.get(key, 0) + 1
 
     items: list[EditorItem] = []
     for media in media_files:
-        exact = captions_by_key.get((str(media.parent).casefold(), media.stem.casefold()), [])
+        exact = captions_by_key.get((os.path.normcase(media.parent), os.path.normcase(media.stem)), [])
         selected = exact[0] if exact else None
         formats = list(exact)
         if selected is None:
@@ -897,9 +894,9 @@ def scan_folder(folder: str | os.PathLike[str], recursive: bool = False) -> list
             if media.parent.name.casefold() == "clips":
                 generic_parents.append(media.parent.parent)
             for parent in generic_parents:
-                generic = captions_by_key.get((str(parent).casefold(), "caption"), [])
-                parent_key = str(parent).casefold()
-                direct_ok = direct_counts.get(str(media.parent).casefold(), 0) == 1
+                parent_key = os.path.normcase(parent)
+                generic = captions_by_key.get((parent_key, "caption"), [])
+                direct_ok = direct_counts.get(os.path.normcase(media.parent), 0) == 1
                 if generic and parent_key not in generic_assignments and (parent != media.parent or direct_ok):
                     selected, formats = generic[0], list(generic)
                     generic_assignments.add(parent_key)
@@ -907,18 +904,18 @@ def scan_folder(folder: str | os.PathLike[str], recursive: bool = False) -> list
         if selected is None:
             selected, formats = media.with_suffix(".txt"), []
         else:
-            used_captions.update(str(path.resolve(strict=False)).casefold() for path in formats)
+            used_captions.update(_path_identity(path) for path in formats)
         item = _item_from_pair(media, selected, formats, root, flags, failed_paths, failed_names)
         _enrich_segment_item(item, root)
         items.append(item)
 
     for caption_path in caption_files:
-        if str(caption_path.resolve(strict=False)).casefold() in used_captions:
+        if _path_identity(caption_path) in used_captions:
             continue
-        formats = captions_by_key[(str(caption_path.parent).casefold(), caption_path.stem.casefold())]
+        formats = captions_by_key[(os.path.normcase(caption_path.parent), os.path.normcase(caption_path.stem))]
         if caption_path != formats[0]:
             continue
-        used_captions.update(str(path.resolve(strict=False)).casefold() for path in formats)
+        used_captions.update(_path_identity(path) for path in formats)
         resolved_media, source_media = resolve_media_from_metadata(
             caption_path, root, batch_lookup
         )
@@ -966,7 +963,7 @@ def scan_folder(folder: str | os.PathLike[str], recursive: bool = False) -> list
         caption_path = normalize_path(str(record["caption_path"]))
         if not caption_path.is_file():
             continue
-        key = (_path_identity(caption_path.parent), caption_path.stem.casefold())
+        key = (_path_identity(caption_path.parent), os.path.normcase(caption_path.stem))
         run_groups.setdefault(key, []).append(record)
     for records in run_groups.values():
         records.sort(
@@ -1809,7 +1806,8 @@ def build(ctx: "UiContext") -> None:
     model_entry = next((entry for entry in registry.entries() if entry.key == "model_key"), None)
 
     with gr.Row():
-        folder = gr.Textbox(
+        folder = path_field(
+            ctx, "directory", elem_id="vc_editor_folder",
             value=str(ctx.outputs_dir), label="Caption folder",
             info="Scan media/caption sidecars or SECourses run directories.", scale=7,
         )
