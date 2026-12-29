@@ -1940,6 +1940,12 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
                     elem_id="vc_caption_output",
                 )
                 with gr.Accordion("Caption options", open=True, elem_id="vc_caption_options"):
+                    gr.Checkbox(
+                        label="Scroll options separately",
+                        value=False,
+                        elem_id="vc_compact_options",
+                        container=False,
+                    )
                     with gr.Column(min_width=0, elem_id="vc_caption_settings"):
                         # Separate groups keep Gradio from combining the two
                         # full-width prompts into a horizontally scrolling form.

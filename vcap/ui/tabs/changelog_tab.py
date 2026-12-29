@@ -148,7 +148,7 @@ The picker browses the computer running the app. For a shared session, paste a s
 ### Caption actions above the output, with options close at hand
 
 - **Start Captioning**, **Cancel**, and **Copy caption** now share one row above **Output caption**. File loading and the media preview stay on the left; narrow screens stack the workspace vertically while keeping the action buttons together.
-- **Caption options** sits directly below the output and opens with **User prompt** followed by **System prompt**. Task/prompt presets, model, and generation controls are grouped into nested sections. The options panel scrolls independently so long prompts and expanded controls leave the caption and its actions in place.
+- **Caption options** sits directly below the output and opens with **User prompt** followed by **System prompt**. Task/prompt presets, model, and generation controls are grouped into nested sections. Options expand with the page by default. Select **Scroll options separately** to keep the caption and its actions in view.
 - The cancellation confirmation opens directly below the action buttons. Run progress and status span the area below both columns, while **Additional results** keeps extra formats and export tools accessible beneath the options.
 """.strip(),
     ),

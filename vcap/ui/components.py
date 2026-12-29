@@ -23,6 +23,7 @@ from vcap.core.captions_post import parse_replace_pairs, replace_pairs_to_html_c
 from vcap.core.media import MediaInfo, make_thumbnail, probe_media
 from vcap.core.logs import get_log
 from vcap.core.paths import (
+    MEDIA_EXTENSIONS,
     exclude_caption_sidecars,
     guess_kind_by_extension,
     list_media_files,
@@ -1124,7 +1125,11 @@ def media_input_block(
                 with gr.Group():
                     files = gr.File(
                         file_count="multiple",
-                        file_types=[".txt" if kind == "text" else kind for kind in selected_kinds],
+                        file_types=[
+                            file_type
+                            for kind in selected_kinds
+                            for file_type in (sorted(MEDIA_EXTENSIONS["text"]) if kind == "text" else (kind,))
+                        ],
                         type="filepath",
                         label="Files",
                         height=118,

@@ -16,6 +16,30 @@ def app():
         demo.vcap_context.pipeline_client.shutdown()
 
 
+def test_caption_options_scroll_with_page_until_compact_mode_selected(app):
+    from vcap.ui.theme import build_css
+
+    config = app.get_config_file()
+    box = next(c for c in config["components"] if c["props"].get("elem_id") == "vc_compact_options")
+    assert box["type"] == "checkbox"
+    assert box["props"]["value"] is False
+    css = build_css()
+    page = css.split("#vc_caption_settings {", 1)[1].split("}", 1)[0]
+    assert "overflow: visible" in page and "max-height: none" in page
+    compact = css.split(":has(#vc_compact_options input:checked) #vc_caption_settings {", 1)[1].split("}", 1)[0]
+    assert "overflow-y: auto" in compact and "max-height: clamp(" in compact
+
+
+def test_upload_accepts_the_same_text_extensions_as_file_path_only_for_caption(app):
+    from vcap.core.paths import MEDIA_EXTENSIONS
+
+    caption = set(app.vcap_context.caption_handles.media.files.file_types)
+    transcribe = set(app.vcap_context.transcribe_handles.media.files.file_types)
+    assert {".txt", ".md"} <= MEDIA_EXTENSIONS["text"] <= caption
+    assert {"image", "video", "audio"} <= caption
+    assert transcribe == {"video", "audio"}
+
+
 def test_previews_cannot_upload_clear_or_write_input_state(app):
     """A rendered/cached preview must never participate in source selection."""
     config = app.get_config_file()

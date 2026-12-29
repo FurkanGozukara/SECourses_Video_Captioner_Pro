@@ -121,9 +121,8 @@ _BASE_CSS = r"""
 .vc-confirm-bar > * { align-self: center; }
 .vc-confirm-bar p { margin: 0 !important; color: var(--error-text-color); font-weight: 600; }
 
-/* Keep the primary actions together above the output at every column width.
-   Only the options scroll, so long prompts and expanded model controls leave
-   the caption and its actions in place. */
+/* Use page scrolling by default so enlarged text, keyboard focus and expanded
+   settings remain visible. The compact mode keeps the output in view. */
 #vc_caption_actions {
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.2fr);
@@ -131,12 +130,16 @@ _BASE_CSS = r"""
 }
 #vc_caption_actions > button.vc-btn { align-self: stretch; min-width: 0; }
 #vc_caption_settings {
-  max-height: 360px;
-  overflow-y: auto;
+  max-height: none;
+  overflow: visible;
   padding: var(--size-1);
 }
 #vc_caption_settings > * { flex-shrink: 0; }
-#vc_caption_settings:has(#vc_download_h3_tail:not(.hide)) { max-height: clamp(360px, 62vh, 580px); }
+#vc_caption_options:has(#vc_compact_options input:checked) #vc_caption_settings {
+  max-height: clamp(360px, 62vh, 580px);
+  overflow-y: auto;
+  scroll-padding-block: var(--size-3);
+}
 
 /* ------------------------------------------------- app-rendered widgets -- */
 .vc-input-list {
