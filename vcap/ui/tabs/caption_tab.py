@@ -16,6 +16,7 @@ import time
 from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
+from itertools import count
 from pathlib import Path, PureWindowsPath
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Iterable, Sequence
@@ -1760,6 +1761,7 @@ class CaptionTabHandles:
     hotkey_cancel: gr.Button
     cancel_timer: gr.Timer
     unload_model: gr.Button
+    ready_refresh: gr.State
     open_output: gr.Button
     open_caption: gr.Button
     reveal_clip: gr.Button
@@ -2858,6 +2860,7 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
                                     elem_id="vc_unload_model",
                                 )
                             ready_status = gr.Markdown(_ready_line(_INITIAL_VARIANT), elem_classes=["vc-status"])
+                            ready_refresh = gr.State(0)
 
                         schema = {item.name: item for item in initial_spec.param_schema}
                         with gr.Accordion("Generation", open=False):
@@ -4256,6 +4259,7 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
         hotkey_cancel=hotkey_cancel,
         cancel_timer=cancel_timer,
         unload_model=unload_model,
+        ready_refresh=ready_refresh,
         open_output=open_output,
         open_caption=open_caption,
         reveal_clip=reveal_clip,
@@ -4492,10 +4496,14 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
         show_progress="hidden",
         api_visibility="private",
     )
-    refresh_ready.click(
-        _ready_line,
+    # A queued run may outlive the selected variant. Read the dropdown at
+    # refresh time instead of writing the job's model back into the status.
+    gr.on(
+        triggers=[refresh_ready.click, ready_refresh.change],
+        fn=_ready_line,
         inputs=model_key,
         outputs=ready_status,
+        trigger_mode="always_last",
         queue=False,
         show_progress="hidden",
         api_visibility="private",
@@ -6650,7 +6658,11 @@ def wire(ctx: "UiContext") -> None:
         handles.retry_failed,
         handles.results_zip,
         handles.results_zip_file,
+        handles.ready_refresh,
     ]
+    # State.change needs distinct values even when loading and completion
+    # arrive in the same clock tick. Only these milestones trigger a disk check.
+    ready_revision = count(1)
 
     def run_caption(*args: Any):
         value_count = len(registry_components)
@@ -6709,6 +6721,7 @@ def wire(ctx: "UiContext") -> None:
                 gr.update(interactive=False),
                 gr.update(interactive=False),
                 gr.update(value=None, visible=False),
+                gr.skip(),
             )
             return
         if retry_state is None:
@@ -6769,6 +6782,7 @@ def wire(ctx: "UiContext") -> None:
                     gr.update(interactive=False),
                     gr.update(interactive=False),
                     gr.update(value=None, visible=False),
+                    gr.skip(),
                 )
                 ctx.clear_active_cancel(token)
                 if ctx.states.get("caption_job_token") is token:
@@ -6980,8 +6994,10 @@ def wire(ctx: "UiContext") -> None:
             gr.update(interactive=False),
             gr.update(interactive=False),
             gr.update(value=None, visible=False),
+            gr.skip(),
         )
         finished = False
+        load_seen = False
         try:
             while not finished:
                 kind, payload = event_queue.get()
@@ -7053,8 +7069,12 @@ def wire(ctx: "UiContext") -> None:
                     last_eta = format_eta(eta_seconds) if eta_seconds is not None else "\u2014"
                     last_message = event.message
                     last_fraction = float(event.fraction or last_fraction)
-                if now - last_emit < 0.12 and kind == "progress":
+                # The loader starts after lazy installation. Keep its first
+                # event even if it follows the last download tick immediately.
+                first_load = not load_seen and data.get("phase") == "model_load"
+                if now - last_emit < 0.12 and kind == "progress" and not first_load:
                     continue
+                load_seen = load_seen or first_load
                 last_emit = now
                 progress_detail = (
                     f"{processed_count}/{total_count} processed · {remaining_count} remaining · ETA {last_eta}"
@@ -7076,6 +7096,7 @@ def wire(ctx: "UiContext") -> None:
                     gr.skip(),
                     gr.skip(),
                     gr.skip(),
+                    next(ready_revision) if first_load else gr.skip(),
                 )
                 live_dirty = False
             thread.join()
@@ -7162,6 +7183,7 @@ def wire(ctx: "UiContext") -> None:
                 gr.update(interactive=bool(state.get("failed_paths"))),
                 gr.update(interactive=bool(state.get("archive_source"))),
                 gr.update(value=None, visible=False),
+                next(ready_revision),
             )
         except (CancelledError, KeyboardInterrupt) as exc:
             ctx.app_log.warn(str(exc), scope="cancel")
@@ -7183,6 +7205,7 @@ def wire(ctx: "UiContext") -> None:
                 gr.update(interactive=bool(state.get("failed_paths"))),
                 gr.update(interactive=bool(state.get("archive_source"))),
                 gr.update(value=None, visible=False),
+                next(ready_revision),
             )
         except BaseException as exc:
             ctx.app_log.exception(f"Caption job failed: {exc}", scope="ui")
@@ -7204,6 +7227,7 @@ def wire(ctx: "UiContext") -> None:
                 gr.update(interactive=bool(state.get("failed_paths"))),
                 gr.update(interactive=bool(state.get("archive_source"))),
                 gr.update(value=None, visible=False),
+                next(ready_revision),
             )
         finally:
             ctx.clear_active_cancel(token)
