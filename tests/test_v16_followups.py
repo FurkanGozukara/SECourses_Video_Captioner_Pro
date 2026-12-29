@@ -58,7 +58,16 @@ def test_folder_scan_ignores_caption_parts_and_sidecars(tmp_path: Path) -> None:
     selected, summary = components._folder_scan(str(tmp_path), True)
     names = sorted(Path(item).name for item in selected)
     assert names == ["clip.mp4", "fırlatma 日本語.mp4", "notes.txt"]
-    assert "2 videos" in summary and "1 texts" in summary
+    assert "2 videos" in summary and "1 text file ·" in summary
+
+
+def test_folder_scan_counts_mixed_media(tmp_path: Path) -> None:
+    for name in ("take.mp4", "speech.wav", "room.wav", "cover.png"):
+        (tmp_path / name).touch()
+    selected, summary = components._folder_scan(str(tmp_path), True, include_caption_coverage=True)
+    assert len(selected) == 4
+    for count in ("1 video", "2 audio files", "1 image", "0 text files", "4 media files"):
+        assert count + " ·" in summary
 
 
 # D32: prompt-preset token overrides are clamped to the selected family's cap.

@@ -926,16 +926,19 @@ def _folder_scan(
         if overwrite
         else f"Overwrite is off; existing {existing_files_label} will be skipped."
     )
+    def counted(number: int, noun: str) -> str:
+        return f"{number} {noun}{'' if number == 1 else 's'}"
+
     count_labels = {
-        "video": f"🎬 {counts['video']} videos",
-        "audio": f"🎵 {counts['audio']} audios",
-        "image": f"🖼️ {counts['image']} images",
-        "text": f"📄 {counts['text']} texts",
+        "video": "🎬 " + counted(counts["video"], "video"),
+        "audio": "🎵 " + counted(counts["audio"], "audio file"),
+        "image": "🖼️ " + counted(counts["image"], "image"),
+        "text": "📄 " + counted(counts["text"], "text file"),
     }
     summary = " · ".join(count_labels[kind] for kind in selected_kinds)
     if include_caption_coverage:
         summary += (
-            f" · {len(found)} media files · {existing} already captioned (&lt;stem&gt;.txt)"
+            f" · {counted(len(found), 'media file')} · {existing} already captioned (&lt;stem&gt;.txt)"
             f" · {audio_captioned} with audio captions (audio_caption/)"
         )
     location = "next to source files" if save_next_to_source else "in output folder"

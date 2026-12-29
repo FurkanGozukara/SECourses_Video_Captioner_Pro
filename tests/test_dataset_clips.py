@@ -757,7 +757,8 @@ def test_folder_light_scan_reports_caption_coverage(tmp_path: Path) -> None:
     )
 
     assert selected == [str(media)]
-    assert "1 media files" in summary
+    assert "1 media file ·" in summary
+    assert "1 video ·" in summary
     assert "1 already captioned (&lt;stem&gt;.txt)" in summary
     assert "1 with audio captions (audio_caption/)" in summary
 
