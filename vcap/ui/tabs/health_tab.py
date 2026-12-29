@@ -227,6 +227,11 @@ def selected_model_action_key(value: Any) -> str:
     return key
 
 
+def _download_summary(key: str, detail: str) -> str:
+    """The downloader prefixes its final event, while a cache hit returns just the detail."""
+    return f"{key}: {detail.removeprefix(f'{key}: ')}"
+
+
 def _selected_status(key: str, message: str) -> str:
     size_bytes = _variant_disk_usage_bytes(key)
     return (
@@ -1185,8 +1190,11 @@ def build(ctx: "UiContext") -> None:
             yield "\n".join([*lines, f"ERROR: {exc}"]), _selected_status(key, f"<span class='vc-err'>{html.escape(str(exc))}</span>"), model_inventory()[0], render_progress_html(0.0, "Failed", str(exc))
             return
         ready, detail = terminal.get("result", (False, "No result"))
-        message = f"{key}: {detail}"
-        yield "\n".join([*lines, message]), _selected_status(key, f"<span class='{'vc-ok' if ready else 'vc-err'}'>{html.escape(message)}</span>"), model_inventory()[0], render_progress_html(1.0 if ready else 0.0, "Ready" if ready else "Failed", message)
+        message = _download_summary(key, detail)
+        if not lines or lines[-1] != message:
+            lines.append(message)
+        hint = "Choose Verify to check the installed files." if ready else "See the download log for details."
+        yield "\n".join(lines), _selected_status(key, f"<span class='{'vc-ok' if ready else 'vc-err'}'>{html.escape(message)}</span>"), model_inventory()[0], render_progress_html(1.0 if ready else 0.0, "Ready" if ready else "Failed", hint)
 
     download.click(
         download_handler, inputs=variant, outputs=[download_log, model_status, model_table, model_progress],
@@ -1360,7 +1368,8 @@ def build(ctx: "UiContext") -> None:
         message = f"Verification {'passed' if ok else 'failed'} for {key}: {detail}"
         invalidate_variant_disk_usage(key)
         ctx.app_log.log(message, scope="models")
-        yield "\n".join([*lines, message]), _selected_status(key, f"<span class='{'vc-ok' if ok else 'vc-err'}'>{html.escape(message)}</span>"), model_inventory()[0], render_progress_html(1.0 if ok else 0.0, "Verified" if ok else "Failed", message)
+        hint = "Installed files passed verification." if ok else "See the verification log for details."
+        yield "\n".join([*lines, message]), _selected_status(key, f"<span class='{'vc-ok' if ok else 'vc-err'}'>{html.escape(message)}</span>"), model_inventory()[0], render_progress_html(1.0 if ok else 0.0, "Verified" if ok else "Failed", hint)
 
     verify.click(
         verify_handler, inputs=variant, outputs=[download_log, model_status, model_table, model_progress],

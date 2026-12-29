@@ -8,8 +8,15 @@ import pytest
 
 from vcap.core.registry import SettingsRegistry
 from vcap.ui.tabs.dataset_tab import trainer_clip_suggestion
-from vcap.ui.tabs.health_tab import verify_local_files
+from vcap.ui.tabs.health_tab import _download_summary, verify_local_files
 from vcap.ui.tabs.recover_tab import present_recovery_settings, resolve_metadata_path
+
+
+def test_model_download_summary_preserves_detail_and_names_the_model_once():
+    key = "qwen3_omni_instruct_int4"
+    assert _download_summary(key, "ready") == f"{key}: ready"
+    assert _download_summary(key, f"{key}: ready") == f"{key}: ready"
+    assert _download_summary(key, "missing: model.bin") == f"{key}: missing: model.bin"
 
 
 def _registry() -> SettingsRegistry:
