@@ -1359,7 +1359,7 @@ def wire(ctx: "UiContext") -> None:
 
         if error:
             yield (
-                render_progress_html(0.0, "Input required", error),
+                render_progress_html(0.0, "Input required"),
                 f"<span class='vc-err'>{html.escape(error)}</span>",
                 "**ETA:** —",
                 "**Speed:** —",
@@ -1616,6 +1616,7 @@ def wire(ctx: "UiContext") -> None:
                     )
                     if event in {"progress", "segment"}:
                         current["status"] = "running"
+                        input_name = Path(current["path"]).name
                     if event == "progress":
                         fraction = _safe_fraction(payload.get("fraction"))
                         current["message"] = str(payload.get("message") or "Transcribing")
@@ -1636,7 +1637,7 @@ def wire(ctx: "UiContext") -> None:
                         pending_update = (
                             last_overall_fraction,
                             "Transcribing speech",
-                            current["message"],
+                            input_name,
                             f"<span class='vc-ok'>{html.escape(current['message'])}</span>",
                             payload.get("eta_s"),
                             realtime,
@@ -1670,7 +1671,7 @@ def wire(ctx: "UiContext") -> None:
                         pending_update = (
                             last_overall_fraction,
                             "Transcribing speech",
-                            detail,
+                            input_name,
                             f"<span class='vc-ok'>{html.escape(detail)}</span>",
                             None,
                             None,
@@ -1820,10 +1821,16 @@ def wire(ctx: "UiContext") -> None:
                 if last_result is not None
                 else None
             )
+            if failed:
+                hint = "Review the Items table before choosing Retry failed."
+            elif produced_files:
+                hint = "Open the Files tab to view available transcripts."
+            else:
+                hint = "See the Items table for details."
             final_args = (
                 final_fraction,
                 label,
-                status_text,
+                hint,
                 f"<span class='{'vc-warn' if failed or cancelled else 'vc-ok'}'>{status_text}</span>",
                 0.0,
                 final_speed,
@@ -2108,7 +2115,7 @@ def wire(ctx: "UiContext") -> None:
         except Exception as exc:
             message = f"<span class='vc-err'>{html.escape(str(exc))}</span>"
             yield (
-                render_progress_html(0.0, "Model error", str(exc)),
+                render_progress_html(0.0, "Model error"),
                 message,
                 "**ETA:** —",
                 "**Speed:** —",
@@ -2170,7 +2177,7 @@ def wire(ctx: "UiContext") -> None:
                 downloaded = float(payload.get("bytes") or 0.0)
                 eta = (total - downloaded) / speed_bps if total > downloaded and speed_bps > 0 else None
                 yield (
-                    render_progress_html(fraction, "Downloading model", str(payload.get("message") or alias)),
+                    render_progress_html(fraction, "Downloading model", alias),
                     f"<span class='vc-ok'>{html.escape(str(payload.get('message') or 'Downloading model files'))}</span>",
                     f"**ETA:** {_clock(eta)}",
                     f"**Speed:** {speed_bps / (1024 ** 2):.1f} MB/s" if speed_bps else "**Speed:** —",
@@ -2182,19 +2189,22 @@ def wire(ctx: "UiContext") -> None:
         worker.join(timeout=5.0)
         event, payload = terminal
         cancelled = token.is_cancelled() or bool(getattr(payload, "cancelled", False))
-        failed = event == "fatal" or bool(getattr(payload, "error", None))
+        error = payload if event == "fatal" else getattr(payload, "error", None)
+        failed = bool(error) or not getattr(payload, "ok", False)
         if cancelled:
             label, message, css = "Cancelled", "Model download cancelled; partial files remain resumable.", "vc-warn"
+            hint = "Choose Download / Verify model to resume."
         elif failed:
-            detail = str(payload if event == "fatal" else getattr(payload, "error", "Model action failed"))
-            label, message, css = "Model error", detail, "vc-err"
+            label, message, css = "Model error", str(error or "Model action failed"), "vc-err"
+            hint = alias
         else:
             label, message, css = "Model ready", f"{alias} is downloaded and verified.", "vc-ok"
+            hint = "Select your media and choose Start Transcription."
         ctx.clear_active_cancel(token)
         if ctx.states.get("transcribe_job_token") is token:
             ctx.states["transcribe_job_token"] = None
         yield (
-            render_progress_html(1.0 if not cancelled and not failed else 0.0, label, message),
+            render_progress_html(1.0 if not cancelled and not failed else 0.0, label, hint),
             f"<span class='{css}'>{html.escape(message)}</span>",
             "**ETA:** 00:00:00" if not cancelled and not failed else "**ETA:** —",
             "**Speed:** —",

@@ -208,6 +208,72 @@ def test_cancel_flow_uses_shared_token(app: Any) -> None:
     assert "Cancellation requested" in status
 
 
+def test_download_progress_and_status_are_distinct(app: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vcap.whisper.client import TranscriptionOutcome
+
+    button = app.vcap_context.transcribe_handles.download_model
+    handler = next(
+        app.fns[dep["id"]].fn
+        for dep in app.get_config_file()["dependencies"]
+        if any(target == button._id and event == "click" for target, event in dep["targets"])
+    )
+    settings = app.settings_registry.defaults()
+    values = app.settings_registry.dict_to_values(settings)
+
+    def fake_client(request: dict[str, Any], **kwargs: Any) -> Any:
+        kwargs["sink"].on_download({"fraction": 0.5, "message": "Fetching model.bin"})
+        return outcome
+
+    monkeypatch.setattr(transcribe_tab, "_run_transcription_client", fake_client)
+    outcome = TranscriptionOutcome(True, [], {}, 0.1, False, None)
+    _, live, ready = list(handler(*values))
+    assert "50.0%" in live[0] and "large-v1" in live[0]
+    assert "Fetching model.bin" in live[1] and "Fetching model.bin" not in live[0]
+    assert "100.0%" in ready[0] and "Start Transcription" in ready[0]
+    assert "large-v1 is downloaded and verified." in ready[1]
+    assert "downloaded and verified" not in ready[0]
+
+    outcome = TranscriptionOutcome(False, [], {}, 0.1, True, None)
+    cancelled = list(handler(*values))[-1]
+    assert "Download / Verify model" in cancelled[0] and "partial files" not in cancelled[0]
+    assert "partial files" in cancelled[1]
+
+    outcome = TranscriptionOutcome(False, [], {}, 0.1, False, "Bad checksum")
+    failed = list(handler(*values))[-1]
+    assert "Model error" in failed[0] and "Bad checksum" not in failed[0]
+    assert "Bad checksum" in failed[1]
+
+    outcome = TranscriptionOutcome(False, [], {}, 0.1, False, None)
+    incomplete = list(handler(*values))[-1]
+    assert "Model error" in incomplete[0] and "Model action failed" in incomplete[1]
+
+    settings["whisper_model"] = "bad-alias"
+    invalid = list(handler(*app.settings_registry.dict_to_values(settings)))[-1]
+    assert "repo ID" in invalid[1] and "repo ID" not in invalid[0]
+
+
+def test_transcription_progress_only_suggests_available_actions(
+    app: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    handler = app.vcap_context.states["transcribe_run_handler"]
+    settings = app.settings_registry.defaults()
+    settings["whisper_input_files"] = []
+    invalid = next(handler(*app.settings_registry.dict_to_values(settings), [], "upload"))
+    assert "Select at least one" in invalid[1] and "Select at least one" not in invalid[0]
+
+    def fail_client(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("Unreadable audio")
+
+    monkeypatch.setattr(transcribe_tab, "_run_transcription_client", fail_client)
+    source = tmp_path / "failed.wav"
+    source.write_bytes(b"fake")
+    settings["whisper_input_files"] = [str(source)]
+    failed = list(handler(*app.settings_registry.dict_to_values(settings), [str(source)], "upload"))[-1]
+    assert "1 failed" in failed[1] and "1 failed" not in failed[0]
+    assert "Retry failed" in failed[0] and failed[20]["interactive"]
+    assert "Files tab" not in failed[0]
+
+
 def test_transcribe_handler_with_fake_stream_writes_metadata_and_results(
     app: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -216,6 +282,7 @@ def test_transcribe_handler_with_fake_stream_writes_metadata_and_results(
     source = tmp_path / "sample.wav"
     source.write_bytes(b"not decoded by fake")
     monkeypatch.setattr(transcribe_tab, "_run_transcription_client", _fake_ui_transcription)
+    monkeypatch.setattr(transcribe_tab, "LIVE_UPDATE_INTERVAL_S", 0.0)
     ctx = app.vcap_context
     settings = app.settings_registry.defaults()
     settings.update(
@@ -231,6 +298,11 @@ def test_transcribe_handler_with_fake_stream_writes_metadata_and_results(
     final = updates[-1]
     state = final[10]
 
+    for message in ("Segment 1: A test transcript.", "Transcribing 00:01 / 00:01"):
+        live = next(update for update in updates if message in update[1])
+        assert source.name in live[0] and message not in live[0]
+    for terminal in updates[-2:]:
+        assert "Files tab" in terminal[0] and "1 transcribed" not in terminal[0]
     assert final[5] == "A test transcript."
     assert final[4][0][2] == "Done"
     assert Path(state["metadata_path"]).is_file()
@@ -479,6 +551,7 @@ def test_cancel_timer_skips_unchanged_state_and_cancelled_run_can_restart(
     handlers["confirm"]()
     cancelled = list(run)[-1]
     assert "Cancelled:" in cancelled[1]
+    assert "Items table" in cancelled[0] and "Cancelled:" not in cancelled[0]
     assert cancelled[4][0][2] == "Cancelled"
     assert "Cancelled" in ctx.app_log.tail(20)
     assert ctx.states["transcribe_job_token"] is None
