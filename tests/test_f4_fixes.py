@@ -14,6 +14,7 @@ from vcap.pipeline.client import PipelineClient
 from vcap.pipeline.job import InputItem, JobResult, JobSpec, OutputSpec
 from vcap.ui.app import build_app
 from vcap.ui.components import poll_log_value
+from vcap.ui.tabs.editor_tab import new_editor_state, scan_folder
 from vcap.ui.tabs.recover_tab import refresh_recent_run_choices
 
 
@@ -174,6 +175,44 @@ def test_editor_and_recover_registry_events_are_wired_after_full_build(full_app:
     assert len(recover_load["inputs"]) == len(registry_ids) + 3
     assert ctx.states["editor_regeneration_binding"]["registry_components"] == ctx.settings_registry.components()
     assert ctx.states["recover_wire_binding"]["registry_components"] == ctx.settings_registry.components()
+
+
+def test_editor_pager_tracks_last_filtered_row_after_replace(full_app: Any, tmp_path: Path) -> None:
+    caption = tmp_path / "clip.txt"
+    caption.write_text("A rocket launches.", encoding="utf-8")
+    (tmp_path / "clip.mp4").touch()
+    state = new_editor_state(tmp_path)
+    state["items"] = scan_folder(tmp_path)
+    state["selected_index"] = 0
+    state["filter"]["search"] = "rocket launches"
+
+    editor_state, _, _, pager = full_app.vcap_context.states["editor_open_binding"]["outputs"][:4]
+    refresh_event = _dependency_for_function(full_app, "refresh_gallery")
+    assert any(target == editor_state._id and event == "change" for target, event in refresh_event["targets"])
+    assert refresh_event["outputs"][1] == pager._id
+    refresh = full_app.fns[refresh_event["id"]].fn
+    assert refresh(state, "Table")[1] == "**Page 1 / 1** · showing 1-1 of 1"
+
+    replace_event = _dependency_for_function(full_app, "apply_replace_handler")
+    replace = full_app.fns[replace_event["id"]].fn
+    updated, rows, _, live_caption, *_ = replace(
+        state, "rocket launches", "launch vehicle lifts off", False, False, True, "Filtered items"
+    )
+    assert rows == []
+    assert live_caption == "A launch vehicle lifts off."
+    assert caption.read_text(encoding="utf-8") == live_caption + "\n"
+    for mode in ("Table", "Gallery"):
+        assert refresh(updated, mode)[1] == "**Page 1 / 1** · showing 0 of 0"
+
+
+def test_editor_pager_refresh_clamps_page_without_mutating_state(full_app: Any) -> None:
+    state = new_editor_state()
+    state["items"] = [{"caption": "Visible"} for _ in range(11)]
+    state.update(page=3, page_size=10)
+    refresh_event = _dependency_for_function(full_app, "refresh_gallery")
+    refresh = full_app.fns[refresh_event["id"]].fn
+    assert refresh(state, "Table")[1] == "**Page 2 / 2** · showing 11-11 of 11"
+    assert state["page"] == 3
 
 
 def test_model_change_returns_immediately_and_one_run_is_submitted(

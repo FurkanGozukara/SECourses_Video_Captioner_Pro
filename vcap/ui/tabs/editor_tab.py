@@ -1109,14 +1109,21 @@ def editor_item_label(item: Mapping[str, Any], scan_root: str | os.PathLike[str]
     return Path(str(item.get("media_path") or caption)).name
 
 
-def _page_rows(state: EditorState) -> tuple[list[list[Any]], str]:
+def _editor_page(state: Mapping[str, Any]) -> tuple[list[int], int, str]:
+    """Resolve one filtered page without changing the editor state."""
     indices = filtered_indices(state)
     page, pages, start, end = pagination_math(len(indices), int(state.get("page", 1)), int(state.get("page_size", 25)))
+    showing = "0" if not indices else f"{start + 1}-{end}"
+    return indices[start:end], page, f"**Page {page} / {pages}** · showing {showing} of {len(indices)}"
+
+
+def _page_rows(state: EditorState) -> tuple[list[list[Any]], str]:
+    page_indices, page, label = _editor_page(state)
     state["page"] = page
     rows: list[list[Any]] = []
     token_limit = int((state.get("filter") or {}).get("token_limit") or 512)
     selected = state.get("selected_index")
-    for global_index in indices[start:end]:
+    for global_index in page_indices:
         item = state["items"][global_index]
         name = editor_item_label(item, state.get("folder"))
         preview = re.sub(r"\s+", " ", str(item.get("caption") or "")).strip()
@@ -1127,8 +1134,7 @@ def _page_rows(state: EditorState) -> tuple[list[list[Any]], str]:
             flag = f"⚠ {flag}" if flag != "-" else "⚠"
         row_number = f"▶ {global_index + 1}" if selected is not None and int(selected) == global_index else str(global_index + 1)
         rows.append([row_number, name, preview, int(item.get("chars") or 0), token_count, flag, item.get("status") or "empty"])
-    showing = "0" if not indices else f"{start + 1}-{end}"
-    return rows, f"**Page {page} / {pages}** · showing {showing} of {len(indices)}"
+    return rows, label
 
 
 def _counter_markdown(state: Mapping[str, Any]) -> str:
@@ -1289,11 +1295,15 @@ def editor_page_gallery(
 ) -> tuple[list[tuple[str, str]], int | None]:
     """Build current-page gallery entries and the synchronized local selection."""
 
-    indices = filtered_indices(state)
-    _, _, start, end = pagination_math(
-        len(indices), int(state.get("page", 1)), int(state.get("page_size", 25))
-    )
-    page_indices = indices[start:end]
+    page_indices, _, _ = _editor_page(state)
+    return _gallery_entries(state, page_indices, cache_dir)
+
+
+def _gallery_entries(
+    state: Mapping[str, Any],
+    page_indices: list[int],
+    cache_dir: str | os.PathLike[str],
+) -> tuple[list[tuple[str, str]], int | None]:
     values: list[tuple[str, str]] = []
     for global_index in page_indices:
         item = (state.get("items") or [])[global_index]
@@ -2305,20 +2315,23 @@ def build(ctx: "UiContext") -> None:
         ],
     }
 
-    def refresh_gallery(current: EditorState, mode: str = "Gallery") -> Any:
+    def refresh_gallery(current: EditorState, mode: str = "Gallery") -> tuple[Any, str]:
+        # Edits can move rows into or out of the filter in either view.
+        current = current or initial_state
+        page_indices, _, label = _editor_page(current)
         if str(mode) != "Gallery":
-            return gr.skip()
+            return gr.skip(), label
         try:
-            values, selected = editor_page_gallery(current or initial_state, preview_cache)
-            return gr.update(value=values, selected_index=selected)
+            values, selected = _gallery_entries(current, page_indices, preview_cache)
+            return gr.update(value=values, selected_index=selected), label
         except Exception as exc:
             ctx.app_log.warn(f"Editor gallery refresh failed: {exc}", scope="editor")
-            return gr.update(value=[], selected_index=None)
+            return gr.update(value=[], selected_index=None), label
 
     state.change(
         refresh_gallery,
         inputs=[state, view_mode],
-        outputs=gallery,
+        outputs=[gallery, page_label],
         queue=False,
         trigger_mode="always_last",
         show_progress="hidden",
@@ -2355,7 +2368,7 @@ def build(ctx: "UiContext") -> None:
         api_visibility="private",
     )
     def toggle_editor_view(mode: str, current: EditorState) -> tuple[Any, Any]:
-        gallery_update = refresh_gallery(current, mode)
+        gallery_update, _ = refresh_gallery(current, mode)
         if isinstance(gallery_update, dict):
             gallery_update = {**gallery_update, "visible": str(mode) == "Gallery"}
         else:
