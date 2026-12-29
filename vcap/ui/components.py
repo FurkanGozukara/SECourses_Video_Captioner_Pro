@@ -921,11 +921,16 @@ def _folder_scan(
                 and (caption_parent / "audio_caption" / f"{path.stem}.txt").is_file()
             ):
                 audio_captioned += 1
-    overwrite_hint = (
-        f"Overwrite is on; existing {existing_files_label} will be replaced."
-        if overwrite
-        else f"Overwrite is off; existing {existing_files_label} will be skipped."
-    )
+    if overwrite:
+        overwrite_hint = f"Overwrite is on; existing {existing_files_label} will be replaced."
+    elif include_caption_coverage:
+        overwrite_hint = (
+            "Overwrite is off. Items with all required caption files will be skipped. "
+            "Reusing video captions can still add missing audio captions and update the merged .txt."
+        )
+    else:
+        overwrite_hint = f"Overwrite is off; existing {existing_files_label} will be skipped."
+
     def counted(number: int, noun: str) -> str:
         return f"{number} {noun}{'' if number == 1 else 's'}"
 
