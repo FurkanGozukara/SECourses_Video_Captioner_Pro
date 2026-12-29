@@ -55,6 +55,7 @@ protobuf
 imageio
 imageio-ffmpeg
 pillow
+pillow-heif>=1.0
 numpy
 pandas
 huggingface_hub

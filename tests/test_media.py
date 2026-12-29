@@ -25,6 +25,19 @@ from vcap.core.media import (
 )
 
 
+def test_phone_heic_probe_and_preview(tmp_path: Path) -> None:
+    import pillow_heif
+
+    source = tmp_path / "موقع 07 [camera].HEIC"
+    pillow_heif.from_pillow(Image.new("RGB", (128, 96), "#235566")).save(source)
+    info = probe_media(source)
+    assert (info.kind, info.width, info.height) == ("image", 128, 96)
+    preview = preview_safe_media(source, tmp_path / "preview")
+    assert preview.suffix == ".png"
+    with Image.open(preview) as image:
+        assert image.size == (128, 96)
+
+
 def _run(command: list[str]) -> None:
     completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if completed.returncode != 0:

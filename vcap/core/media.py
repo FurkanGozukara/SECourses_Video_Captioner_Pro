@@ -23,6 +23,15 @@ from PIL import Image, ImageOps
 
 from .paths import guess_kind_by_extension, normalize_path, sanitize_filename
 
+# Register the phone photo decoder for probing, previews and model inputs.
+# Existing installs may pull the source before updating their environment.
+try:
+    from pillow_heif import register_heif_opener
+except ImportError:
+    register_heif_opener = None
+else:
+    register_heif_opener()
+
 
 NVENC_PRESET_MAP: dict[str, str] = {
     "ultrafast": "p1",
@@ -411,6 +420,8 @@ def probe_media(path: str | os.PathLike[str]) -> MediaInfo:
     if extension_kind == "text":
         return MediaInfo(path=target, kind="text", size_bytes=size)
     if extension_kind == "image":
+        if target.suffix.casefold() == ".heic" and register_heif_opener is None:
+            return _unknown_info(target, "Run Install and Update to enable HEIC photo support.")
         try:
             with Image.open(target) as image:
                 transposed = ImageOps.exif_transpose(image)
