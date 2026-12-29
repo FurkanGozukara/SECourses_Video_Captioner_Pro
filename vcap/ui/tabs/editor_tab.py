@@ -1354,7 +1354,12 @@ preview_find_replace = find_replace_preview
 
 
 def _preview_html(result: Mapping[str, Any]) -> str:
-    content = f"<p><strong>{int(result.get('replacement_count', 0))} replacements</strong> across {int(result.get('files_changed', 0))} files.</p>"
+    count = int(result.get("replacement_count", 0))
+    files = int(result.get("files_changed", 0))
+    content = (
+        f"<p><strong>{count} {'replacement' if count == 1 else 'replacements'}</strong> "
+        f"across {files} {'file' if files == 1 else 'files'}.</p>"
+    )
     for preview in result.get("previews", []):
         content += f"<h4>{html.escape(Path(str(preview['path'])).name)}</h4>{diff_html(str(preview['old']), str(preview['new']))}"
     return content
@@ -1642,9 +1647,10 @@ def build_editor_regeneration_spec(
         if not media_raw:
             raise ValueError("The selected caption has no media to regenerate.")
         media_path = Path(str(media_raw))
-        trim_start = float(item["start_s"]) if known_window else float(settings.get("trim_start_s") or 0.0)
-        raw_trim_end = float(item["end_s"]) if known_window else settings.get("trim_end_s")
-        trim_end = float(raw_trim_end) if raw_trim_end not in (None, "") else None
+        # A standalone review file may already be cut. Only its own segment
+        # metadata can constrain the source, never another job's Caption trim.
+        trim_start = float(item["start_s"]) if known_window else 0.0
+        trim_end = float(item["end_s"]) if known_window else None
     if not media_path.is_file():
         raise FileNotFoundError(f"Media not found: {media_path}")
 

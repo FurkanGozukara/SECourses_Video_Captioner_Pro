@@ -17,6 +17,13 @@ from vcap.ui.tabs import caption_tab, chat_tab, dataset_tab, editor_tab
 from vcap.ui.theme import HOTKEYS_HEAD
 
 
+def test_editor_preview_counts():
+    for count, files, words in [(1, 1, "1 replacement</strong> across 1 file."),
+                                (2, 1, "2 replacements</strong> across 1 file."),
+                                (0, 0, "0 replacements</strong> across 0 files.")]:
+        assert words in editor_tab._preview_html({"replacement_count": count, "files_changed": files})
+
+
 def _write_segment_run(root: Path, count: int = 2) -> tuple[Path, Path]:
     run = root / "batch_0083_qwen3"
     segments = run / "video20s_segments"
@@ -152,6 +159,15 @@ def test_segment_scan_rows_and_regeneration_submit_one_clipped_item(
         assert Path(produced_spec.inputs[0].path) == produced
         assert produced_spec.preprocess.trim_start_s == 0.0
         assert produced_spec.preprocess.trim_end_s is None
+        stale = {"model_key": "qwen3_omni_instruct_int4", "trim_start_s": 2, "trim_end_s": 14}
+        standalone = {"media_path": str(produced), "caption_path": str(produced.with_suffix(".txt"))}
+        for item, start, end in [(standalone, 0, None), (produced_item, 0, None), (second, 9.5095, 11.8118)]:
+            regenerated = editor_tab.build_editor_regeneration_spec(
+                stale, item, variant=stale["model_key"], prompt_id=prompt_id, outputs_root=tmp_path
+            )
+            assert regenerated.preprocess.trim_start_s == pytest.approx(start)
+            assert regenerated.preprocess.trim_end_s == end
+        assert stale["trim_start_s"] == 2 and stale["trim_end_s"] == 14
     finally:
         demo.vcap_context.pipeline.shutdown()
 
