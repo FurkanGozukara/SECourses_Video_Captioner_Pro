@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
@@ -6377,18 +6378,45 @@ def _merge_live_outputs(state: dict[str, Any], data: Mapping[str, Any] | None, s
     return changed
 
 
+def _display_parent(path: PureWindowsPath) -> str:
+    """Stop at a home directory or upload cache key."""
+    parent = path.parent.name
+    if (
+        path.parent.parent.name.casefold() in {"users", "home", "gradio"}
+        or re.fullmatch(r"[0-9a-fA-F]{32,}", parent.replace("-", ""))
+        or parent == ".."
+    ):
+        return ""
+    return parent
+
+
+def _item_display_names(items: Sequence[InputItem], source_root: str | None = None) -> list[str]:
+    """Expand only colliding filenames, one directory at a time, inside the batch root."""
+    root = PureWindowsPath(source_root) if source_root else None
+    # Parse both separators regardless of which OS hosts the UI.
+    paths = [PureWindowsPath(item.path) for item in items]
+    names = [path.name or "Text prompt" for path in paths]
+    pending = dict(enumerate(paths))
+    while pending:
+        counts = Counter(names[index].casefold() for index in pending)
+        deeper = {}
+        for index, path in pending.items():
+            if counts[names[index].casefold()] == 1 or path.parent == root:
+                continue
+            parent = _display_parent(path)
+            if parent:
+                names[index] = f"{parent}/{names[index]}"
+                deeper[index] = path.parent
+        pending = deeper
+    return names
+
+
 def _caption_label(source: str) -> str:
     """Distinguish identical filenames without exposing absolute paths or upload cache keys."""
     if not source:
         return f"{_CAPTION_LABEL} · Text prompt"
-    # Result paths can use either separator, regardless of which OS hosts the UI.
     path = PureWindowsPath(source)
-    parent = path.parent.name
-    if (
-        path.parent.parent.name.casefold() in {"users", "home", "gradio"}
-        or re.fullmatch(r"[0-9a-fA-F]{32,}", parent)
-    ):
-        parent = ""
+    parent = _display_parent(path)
     name = f"{parent}/{path.name}" if parent else path.name
     # Keep the source on a single plain-text Textbox label, outside the copyable value.
     name = "".join(char if char.isprintable() else " " for char in name)
@@ -6863,8 +6891,8 @@ def wire(ctx: "UiContext") -> None:
         thread = threading.Thread(target=work, daemon=True, name="vcap-caption-ui")
         thread.start()
         item_rows = [
-            [index, Path(item.path).name if item.path else "Text prompt", "queued", "Waiting", "—", None]
-            for index, item in enumerate(items, start=1)
+            [index, name, "queued", "Waiting", "—", None]
+            for index, name in enumerate(_item_display_names(items, getattr(output, "source_root", None)), start=1)
         ]
         last_emit = 0.0
         last_fraction = 0.0
