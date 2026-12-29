@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Iterable, Sequence
 
@@ -271,6 +271,7 @@ _COMPILE_PROBE_TTL_S = 24 * 60 * 60
 _COMPILE_PROBE_LOCK = threading.Lock()
 _COMPILE_PROBE_HTML: str | None = None
 _COMPILE_PROBE_RUNNING = False
+_CAPTION_LABEL = "Output caption"
 
 
 def _display(value: object) -> str:
@@ -1929,7 +1930,7 @@ def build(ctx: "UiContext") -> CaptionTabHandles:
                         elem_id="vc_caption_cancel_keep",
                     )
                 caption = gr.Textbox(
-                    label="Output caption",
+                    label=_CAPTION_LABEL,
                     placeholder="Your caption will appear here as it is generated.",
                     lines=7,
                     max_lines=7,
@@ -6376,6 +6377,25 @@ def _merge_live_outputs(state: dict[str, Any], data: Mapping[str, Any] | None, s
     return changed
 
 
+def _caption_label(source: str) -> str:
+    """Distinguish identical filenames without exposing absolute paths or upload cache keys."""
+    if not source:
+        return f"{_CAPTION_LABEL} · Text prompt"
+    # Result paths can use either separator, regardless of which OS hosts the UI.
+    path = PureWindowsPath(source)
+    parent = path.parent.name
+    if (
+        path.parent.parent.name.casefold() in {"users", "home", "gradio"}
+        or re.fullmatch(r"[0-9a-fA-F]{32,}", parent)
+    ):
+        parent = ""
+    name = f"{parent}/{path.name}" if parent else path.name
+    # Keep the source on a single plain-text Textbox label, outside the copyable value.
+    name = "".join(char if char.isprintable() else " " for char in name)
+    name = name.translate(str.maketrans("<>[]", "＜＞［］"))
+    return f"{_CAPTION_LABEL} · {name}"
+
+
 def _result_payload(result: JobResult) -> tuple[str, Any, str, str, list[Any], dict[str, Any]]:
     completed = [item for item in result.items if item.status == "done"]
     displayable = completed or [item for item in result.items if item.outputs]
@@ -6441,6 +6461,7 @@ def _result_payload(result: JobResult) -> tuple[str, Any, str, str, list[Any], d
     state = {
         "run_dir": result.run_dir,
         "metadata_path": result.metadata_path,
+        "caption_label": _caption_label(item.path) if caption else _CAPTION_LABEL,
         "caption_path": caption_path,
         "clip_path": clip_paths[-1] if clip_paths else None,
         "files": output_files,
@@ -6911,7 +6932,7 @@ def wire(ctx: "UiContext") -> None:
             "**ETA:** —",
             "**Speed:** — · **Context:** —",
             item_rows,
-            "",
+            gr.update(value="", label=_CAPTION_LABEL),
             None,
             "",
             "",
@@ -7090,7 +7111,7 @@ def wire(ctx: "UiContext") -> None:
                 f"**ETA:** {eta_text}",
                 f"**Speed:** {last_speed} · **Context:** {last_context}",
                 item_rows,
-                final_caption,
+                gr.update(value=final_caption, label=state.get("caption_label", _CAPTION_LABEL)),
                 structured,
                 srt_text,
                 reasoning_text,

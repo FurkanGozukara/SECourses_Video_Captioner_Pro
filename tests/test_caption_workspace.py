@@ -2,8 +2,10 @@
 
 import pytest
 
+from vcap.core.progress import ProgressEvent
+from vcap.pipeline.job import ItemResult, JobResult
 from vcap.ui.app import build_app
-from vcap.ui.tabs.caption_tab import resolve_caption_inputs_at_start
+from vcap.ui.tabs.caption_tab import _caption_label, resolve_caption_inputs_at_start
 from vcap.ui.tabs.transcribe_tab import resolve_transcribe_inputs_at_start
 
 
@@ -83,6 +85,77 @@ def test_replaced_source_wins_over_pending_preview(tmp_path, mode, key, transcri
         key = "whisper_" + key
     value = [str(selected)] if mode == "upload" else str(selected)
     assert resolver({key: value}, mode, [str(previous)]) == [str(selected.resolve())]
+
+
+@pytest.mark.parametrize("source,display", [
+    (r"C:\Users\private\Broadcast\Launch.mp4", "Broadcast/Launch.mp4"),
+    ("/home/private/Field/Launch.mp4", "Field/Launch.mp4"),
+    (r"\\server\share\Launch.mp4", "Launch.mp4"),
+    (r"C:\Users\private\Launch.mp4", "Launch.mp4"),
+    ("/home/private/Launch.mp4", "Launch.mp4"),
+    ("/tmp/gradio/17a6bd96/Launch.mp4", "Launch.mp4"),
+    ("/tmp/" + "a" * 64 + "/Launch.mp4", "Launch.mp4"),
+    ("<b>/[clip](target)\n.mp4", "＜b＞/［clip］(target) .mp4"),
+    ("Launch.mp4", "Launch.mp4"),
+    ("", "Text prompt"),
+])
+def test_caption_label_uses_only_a_short_source(source, display):
+    assert _caption_label(source) == f"Output caption · {display}"
+
+
+def test_caption_label_tracks_displayed_result_across_runs(app, monkeypatch, tmp_path):
+    ctx = app.vcap_context
+    handles = ctx.caption_handles
+    events = app.get_config_file()["dependencies"]
+    outputs = next(event["outputs"] for event in events if event.get("api_name") == "caption")
+    caption_index = outputs.index(handles.caption._id)
+    copy_index = outputs.index(handles.copy_caption._id)
+    # Only the job handlers may write this field. A delayed preview cannot relabel a result.
+    assert all(
+        event["outputs"] == outputs for event in events if handles.caption._id in event["outputs"]
+    )
+    caption_file = tmp_path / "caption.txt"
+    caption_file.write_text("Only the caption.", encoding="utf-8")
+    sources = []
+    for folder in ("Broadcast", "Field"):
+        clip = tmp_path / folder / "Launch.mp4"
+        clip.parent.mkdir()
+        clip.touch()
+        sources.append(str(clip))
+
+    def run_job(spec, sink, token):
+        sink.on_item(ProgressEvent(message="Working", item_index=0, status="running"))
+        items = [ItemResult(0, spec.inputs[0].path, "video", "done", outputs={"txt": str(caption_file)})]
+        if len(spec.inputs) > 1:
+            items.append(ItemResult(1, spec.inputs[1].path, "video", "failed"))
+        return JobResult(items, {"done": 1, "failed": len(items) - 1}, str(tmp_path), "", 0.1)
+
+    monkeypatch.setattr(ctx.pipeline_client, "run_job", run_job)
+    monkeypatch.setattr("vcap.ui.tabs.caption_tab._modality_for_inputs", lambda paths, fallback: fallback)
+
+    def run(files):
+        values = ctx.registry.dict_to_values({
+            **ctx.registry.defaults(), "input_files": files, "open_output_folder_on_single_finish": False,
+        })
+        # Simulate a preview that still holds the first source.
+        return list(ctx.states["caption_run_handler"](*values, sources[:1], "upload", "video", {}))
+
+    for files, folder in [(sources, "Broadcast"), (sources[1:], "Field")]:
+        start, progress, final = run(files)
+        assert start[caption_index]["value"] == ""
+        assert start[caption_index]["label"] == "Output caption"
+        assert "value" not in progress[caption_index] and "label" not in progress[caption_index]
+        assert final[caption_index]["label"] == f"Output caption · {folder}/Launch.mp4"
+        assert final[caption_index]["value"] == "Only the caption."
+        assert final[copy_index]["interactive"] is True
+
+    monkeypatch.setattr(ctx.pipeline_client, "run_job", lambda *_: JobResult(
+        [ItemResult(0, sources[0], "video", "failed")], {"failed": 1}, str(tmp_path), "", 0.1,
+    ))
+    final = run(sources[:1])[-1]
+    assert final[caption_index]["label"] == "Output caption"
+    assert final[caption_index]["value"] == ""
+    assert final[copy_index]["interactive"] is False
 
 
 def test_caption_actions_output_and_options_share_column_beside_media(app):
