@@ -300,8 +300,10 @@ def render_transcript(
 
     format_key = str(fmt).strip().casefold().lstrip(".")
     format_key = "vtt" if format_key == "webvtt" else format_key
-    if format_key not in FORMAT_EXTENSIONS:
-        raise ValueError(f"Unsupported transcript format: {fmt}")
+    if format_key == "json":
+        # Sentence regrouping discards the decoder's segment boundaries, words and scores.
+        return json.dumps(result.to_dict(), indent=2, ensure_ascii=False)
+
     rendered_result = normalize_result_for_segment_subtitles(result) if normalize else result
     effective_highlight = bool(highlight_words and not normalize)
     if format_key == "srt":
@@ -320,7 +322,7 @@ def render_transcript(
             for segment in rendered_result.segments
         )
         return "\n".join(lines) + "\n"
-    return json.dumps(rendered_result.to_dict(), indent=2, ensure_ascii=False)
+    raise ValueError(f"Unsupported transcript format: {fmt}")
 
 
 def write_transcript_files(

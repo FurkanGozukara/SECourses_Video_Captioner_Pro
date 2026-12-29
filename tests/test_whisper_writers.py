@@ -72,6 +72,38 @@ def test_render_all_formats() -> None:
     assert data == result.to_dict()
 
 
+def test_normalized_exports_keep_original_word_timings_and_metadata_in_json(tmp_path: Path) -> None:
+    result = _result()
+    result.segments = [
+        TranscriptSegment(
+            id=7,
+            start=10.0,
+            end=12.0,
+            text="Hello. Again!",
+            words=[
+                TranscriptWord(10.1, 10.8, " Hello.", 0.9),
+                TranscriptWord(11.2, 11.9, " Again!", 0.8),
+            ],
+            avg_logprob=-0.1,
+            no_speech_prob=0.01,
+            compression_ratio=1.2,
+            temperature=0.0,
+        )
+    ]
+    expected = result.to_dict()
+    paths = write_transcript_files(
+        result, tmp_path, "clip", TranscriptOutputOptions(), normalize=True, highlight_words=False
+    )
+    files = {path.suffix: path.read_text(encoding="utf-8") for path in paths}
+
+    assert json.loads(files[".json"]) == expected
+    assert "00:00:10,100 --> 00:00:10,800\nHello." in files[".srt"]
+    assert "00:11.200 --> 00:11.900\nAgain!" in files[".vtt"]
+    assert files[".txt"] == "Hello.\nAgain!\n"
+    assert files[".lrc"] == "[00:10.100]Hello.[00:10.800]\n\n[00:11.200]Again![00:11.900]\n\n"
+    assert files[".tsv"] == "start\tend\ttext\n10100\t10800\tHello.\n11200\t11900\tAgain!\n"
+
+
 def test_normalize_word_stream_uses_sentence_and_abbreviation_rules() -> None:
     words = [
         TranscriptWord(0.0, 0.4, " Dr.", 1.0),
