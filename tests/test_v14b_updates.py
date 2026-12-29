@@ -95,3 +95,24 @@ def test_update_comparisons_use_utf8_timeout_and_expected_counts(
     assert all(call[1]["errors"] == "replace" for call in calls)
     assert all(call[1]["timeout"] == 7.5 for call in calls)
     assert all(call[1]["text"] is True for call in calls)
+
+
+@pytest.mark.parametrize(("detail", "reason"), [
+    ("error: missing config value GIT_CONFIG_VALUE_0", "incomplete configuration"),
+    ("fatal: unable to parse command-line config", "incomplete configuration"),
+    ("fatal: detected dubious ownership in repository at private_path", "ownership"),
+    ("fatal: private_path", "exit 128"),
+    ("fatal: not a git repository (or any of the parent directories): .git", "not a Git repository"),
+])
+def test_repository_probe_explains_git_failure(tmp_path, monkeypatch, detail, reason):
+    def probe(cmd, **options):
+        assert cmd == ["git", "rev-parse", "--is-inside-work-tree"]
+        assert options["env"]["GIT_TERMINAL_PROMPT"] == "0"
+        return _result(128, stderr=detail)
+
+    monkeypatch.setattr(updates.subprocess, "run", probe)
+    status = check_for_updates(tmp_path)
+    assert not status.ok
+    assert reason in status.message
+    assert "private_path" not in status.message
+    assert "GIT_CONFIG_VALUE" not in status.message

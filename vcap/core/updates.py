@@ -51,6 +51,8 @@ def check_for_updates(
             errors="replace",
             timeout=timeout,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"},
         )
 
     try:
@@ -61,7 +63,23 @@ def check_for_updates(
         return UpdateStatus(False, "", "", 0, 0, "", "Git timed out while checking the app folder.")
     except Exception as exc:
         return UpdateStatus(False, "", "", 0, 0, "", f"Could not run Git: {exc}")
-    if repository.returncode != 0 or repository.stdout.strip().casefold() != "true":
+    if repository.returncode != 0:
+        # A failed Git invocation does not establish that the checkout is absent.
+        # Keep environment values, user information and remote URLs out of the UI.
+        detail = (repository.stderr or "").casefold()
+        if "missing config value" in detail or "unable to parse command-line config" in detail:
+            message = (
+                "Could not check for updates. Git received incomplete configuration. "
+                "Restart the app from its launcher in a fresh desktop session."
+            )
+        elif "dubious ownership" in detail:
+            message = "Could not check for updates. Check the ownership of the app folder."
+        elif "not a git repository" in detail or "not a repo" in detail:
+            message = "The app folder is not a Git repository."
+        else:
+            message = f"Could not check for updates. Git could not read the app folder (exit {repository.returncode})."
+        return UpdateStatus(False, "", "", 0, 0, "", message)
+    if repository.stdout.strip().casefold() != "true":
         return UpdateStatus(False, "", "", 0, 0, "", "The app folder is not a Git repository.")
 
     try:
